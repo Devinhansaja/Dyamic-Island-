@@ -354,9 +354,18 @@ function currentMode() {
   return isFullscreenApp() ? 'normal' : 'game';
 }
 
+// Leaving a game / full-screen video only counts once it lasts a moment: Windows' volume pop-up or
+// a short focus change in a game made it flip to "normal" and back, which left the volume HUD stuck
+// over the game strip (and the Dock / menu bar flashing up over the game).
+let leaveFullT = null;
+let leaveFullOk = false;
 function updateVisibility() {
   if (!win || win.isDestroyed()) return;
-  const m = currentMode();
+  let m = currentMode();
+  if (m === 'normal' && mode !== 'normal' && !leaveFullOk) {
+    if (!leaveFullT) leaveFullT = setTimeout(() => { leaveFullT = null; leaveFullOk = true; try { updateVisibility(); } finally { leaveFullOk = false; } }, 1500);
+    m = mode;
+  } else if (leaveFullT) { clearTimeout(leaveFullT); leaveFullT = null; }
   if (m !== mode) {
     slog('mode', mode, '->', m, fullscreenProc);
     mode = m;

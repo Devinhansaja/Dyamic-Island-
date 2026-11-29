@@ -113,12 +113,33 @@ api.onHover((h) => {
   }
 });
 
-api.onMode(({ mode }) => {
+// When the current game started (for the play time on the game strip).
+const game = { app: '', since: 0 };
+api.onMode(({ mode, app }) => {
+  const was = ui.mode;
   ui.mode = mode;
   glassUpdate();
-  if (mode === 'game') { clearTimeout(T.hud); clearTimeout(T.toast); }
+  if (mode === 'game' && (was !== 'game' || app !== game.app)) { game.app = app || ''; game.since = Date.now(); }
+  if (mode === 'game') {
+    // A HUD or pop-up still showing goes away now (its timer is stopped here, so it would stay
+    // on screen for good, over the game strip).
+    clearTimeout(T.hud); clearTimeout(T.toast);
+    ui.dragging = false;
+    if (ui.state === 'hud' || ui.state === 'toast') ui.state = 'game-done';
+  }
   if (ui.state !== 'hud' && ui.state !== 'toast') setState(restingState());
+  renderGameTime();
 });
+
+// Play time (since the game came up) and the time of day, on the game strip.
+function renderGameTime() {
+  if (ui.mode !== 'game') return;
+  const s = Math.max(0, Math.floor((Date.now() - game.since) / 1000));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  $('gPlay').textContent = h ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`;
+  $('gClock').textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+setInterval(renderGameTime, 1000);
 
 panel.addEventListener('click', () => {
   if (ui.hold) return;
@@ -1326,7 +1347,7 @@ api.onPerf((p) => {
     $('gGpu').textContent = p.gpu + '%';
     load($('gGpu'), p.gpu, 85, 97);
   }
-  $('gTemp').textContent = p.temp != null ? ` ${p.temp}°` : '';
+  $('gTemp').textContent = p.temp != null ? ` ${Math.round(p.temp)}°` : '';
   if (p.temp != null) load($('gTemp'), p.temp, 75, 85);
   notch.classList.toggle('no-vram', p.vram == null);
   if (p.vram != null) $('gVram').textContent = (p.vram / 1024).toFixed(1) + 'G';

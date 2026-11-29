@@ -155,7 +155,7 @@ html[data-theme=white] #panel { box-shadow: 0 0 0 .5px rgba(0, 0, 0, .12); }
 #notch.live-line.priv-on[data-state=live] #panel { width: calc(var(--idle-w) + 16px); }
 #notch.live-line[data-state=live] .ear { width: 5px; height: 5px; }
 
-#notch[data-state=game] #panel { width: 480px; height: 24px; border-radius: 0 0 12px 12px; }
+#notch[data-state=game] #panel { width: 620px; height: 24px; border-radius: 0 0 12px 12px; }
 #notch[data-state=game] .ear  { width: 7px; height: 7px; }
 
 #notch[data-state=call] #panel { width: 270px; height: 36px; border-radius: 0 0 18px 18px; box-shadow: 0 10px 24px -10px var(--shadow); }
@@ -352,7 +352,7 @@ html[data-theme=white] .bubble { box-shadow: 0 0 0 .5px rgba(0, 0, 0, .12); }
 
 /* ---------------- game performance strip */
 .v-game {
-  width: 480px;
+  width: 620px;
   height: 24px;
   display: flex;
   align-items: center;
@@ -887,3 +887,6 @@ html[data-theme=glass] .mp-logo { border-color: rgba(255, 255, 255, .45); }
 .bar.batt b { background: var(--green); }
 #notch.low .bar.batt b { background: var(--red); }
 .sys-foot { grid-column: 1 / -1; font-size: 10.5px; color: var(--dim); }
+/* play time and clock at the right of the game strip */
+.v-game .play em { color: var(--green); }
+.v-game .clock em { color: var(--fg); }
