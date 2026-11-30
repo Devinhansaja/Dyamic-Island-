@@ -76,7 +76,7 @@ function expand(tab) {
 /* Hit area reported to the main process (it toggles click-through). */
 function reportRect() {
   const r = panel.getBoundingClientRect();
-  const resting = ui.state === 'idle' || ui.state === 'live';
+  const resting = ui.state === 'idle' || ui.state === 'live' || ui.state === 'call';   // small: easier to reach
   const padX = resting ? 40 : 6;
   const h = resting ? Math.max(r.bottom + 6, 16) : r.bottom + 6;
   let left = r.left - padX;
@@ -113,13 +113,13 @@ api.onHover((h) => {
   }
 });
 
-// When the current game started (for the play time on the game strip).
-const game = { app: '', since: 0 };
-api.onMode(({ mode, app }) => {
-  const was = ui.mode;
+// The play time on the game strip counts on from what main.js has for this run of the game, so
+// it carries on after another window was opened.
+const game = { since: 0 };
+api.onMode(({ mode, played }) => {
   ui.mode = mode;
   glassUpdate();
-  if (mode === 'game' && (was !== 'game' || app !== game.app)) { game.app = app || ''; game.since = Date.now(); }
+  if (mode === 'game') game.since = Date.now() - (played || 0);
   if (mode === 'game') {
     // A HUD or pop-up still showing goes away now (its timer is stopped here, so it would stay
     // on screen for good, over the game strip).
@@ -131,7 +131,7 @@ api.onMode(({ mode, app }) => {
   renderGameTime();
 });
 
-// Play time (since the game came up) and the time of day, on the game strip.
+// Play time and the time of day, on the game strip.
 function renderGameTime() {
   if (ui.mode !== 'game') return;
   const s = Math.max(0, Math.floor((Date.now() - game.since) / 1000));
@@ -1127,17 +1127,12 @@ function callPress(procs, kind) {
 
 function renderCall() {
   const name = callName(call.proc);
-  $('cApp').textContent = name;
   const s = call.since ? Math.floor((Date.now() - call.since) / 1000) : 0;
   const time = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   $('cTime').textContent = time;
   $('qCallTime').textContent = time;
   $('qCall').title = `${name} call`;
   notch.classList.toggle('call-on', !!call.proc);
-  const logo = logoFor(name);
-  const ic = $('cIcon');
-  ic.classList.toggle('logo', !!logo);
-  ic.style.backgroundImage = logo ? `url("${logo}")` : '';
   notch.classList.toggle('mic-muted', call.muted);
 }
 setInterval(() => { if (ui.state === 'call' || (ui.state === 'expanded' && call.proc)) renderCall(); }, 1000);
@@ -1188,8 +1183,6 @@ function endCall(e) {
   e.stopPropagation();
   callPress(procsFor(callName(call.proc)) || call.proc, 'end');
 }
-$('cMute').addEventListener('click', toggleCallMute);
-$('cEnd').addEventListener('click', endCall);
 $('qCallMute').addEventListener('click', toggleCallMute);
 $('qCallEnd').addEventListener('click', endCall);
 

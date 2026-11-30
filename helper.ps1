@@ -108,6 +108,11 @@ namespace IsleNative {
       try { var sb = new System.Text.StringBuilder(256); GetClassName(GetForegroundWindow(), sb, 256); return sb.ToString(); } catch { return ""; }
     }
 
+    // Process id of the foreground window (tells one run of a game from the next).
+    public static uint ForegroundPid() {
+      try { uint pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid); return pid; } catch { return 0; }
+    }
+
     // Process name of the foreground window ("chrome", "valorant", ...).
     public static string ForegroundProcess() {
       try {
@@ -2702,8 +2707,9 @@ while ($true) {
         $fs = [IsleNative.Win]::ForegroundFullscreen()
         $fsApp = if ($fs) { [IsleNative.Win]::ForegroundProcess() } else { '' }
         $fsCls = if ($fs) { [IsleNative.Win]::ForegroundClass() } else { '' }
-        $fsKey = "$fs|$fsApp|$fsCls"
-        if ($fsKey -ne $lastFs) { Send-Msg ([ordered]@{ t = 'fs'; v = $fs; app = $fsApp; cls = $fsCls }); $lastFs = $fsKey }
+        $fsPid = if ($fs) { [IsleNative.Win]::ForegroundPid() } else { 0 }
+        $fsKey = "$fs|$fsApp|$fsCls|$fsPid"
+        if ($fsKey -ne $lastFs) { Send-Msg ([ordered]@{ t = 'fs'; v = $fs; app = $fsApp; cls = $fsCls; pid = $fsPid }); $lastFs = $fsKey }
     }
 
     Mark-Step 'fs'

@@ -111,6 +111,7 @@ let quitting = false;
 let fullscreenApp = false;
 let fullscreenProc = '';
 let fullscreenCls = '';       // window class of the full-screen window
+let fullscreenPid = 0;        // its process
 let appFull = false;          // an ordinary app is full screen: the Dock / menu bar hide until the mouse reaches the edge
 let mode = 'normal';         // 'normal' | 'game' | 'video'
 let eyeShowing = false;       // an eye break is on screen (see "eye breaks")
@@ -313,7 +314,7 @@ function createIsland() {
   win.webContents.on('render-process-gone', () => setTimeout(() => { if (win && !win.isDestroyed()) win.reload(); }, 1000));
   win.webContents.on('did-finish-load', () => {
     setTimeout(replayState, 300);
-    win.webContents.send('mode', { mode, app: fullscreenProc });
+    win.webContents.send('mode', modeInfo());
     // Windows just started: say welcome (once; not again if the notch page reloads).
     if (startedAtLogin && !welcomeShown) { welcomeShown = true; showWelcome(); }
   });
@@ -354,6 +355,25 @@ function currentMode() {
   return isFullscreenApp() ? 'normal' : 'game';
 }
 
+// Play time of each game, kept per run (its process): opening another window and coming back
+// carries on from where it was. It only counts while the game is in front, and starts at 0
+// when the game itself is started again.
+const gameTimes = new Map();   // "name|pid" -> ms played before this stretch
+let gameKey = '';
+let gameSince = 0;
+function trackGame() {
+  // (While leaving a game is still being confirmed, nothing is full screen: keep counting.)
+  const key = mode !== 'game' ? '' : currentMode() === 'game' ? `${fullscreenProc}|${fullscreenPid}` : gameKey;
+  if (key === gameKey) return false;
+  if (gameKey) { const played = gamePlayed(); gameTimes.delete(gameKey); gameTimes.set(gameKey, played); }   // (newest last)
+  if (gameTimes.size > 30) gameTimes.delete(gameTimes.keys().next().value);
+  gameKey = key;
+  gameSince = Date.now();
+  return true;
+}
+function gamePlayed() { return gameKey ? (gameTimes.get(gameKey) || 0) + (Date.now() - gameSince) : 0; }
+const modeInfo = () => ({ mode, app: fullscreenProc, played: gamePlayed() });
+
 // Leaving a game / full-screen video only counts once it lasts a moment: Windows' volume pop-up or
 // a short focus change in a game made it flip to "normal" and back, which left the volume HUD stuck
 // over the game strip (and the Dock / menu bar flashing up over the game).
@@ -373,9 +393,10 @@ function updateVisibility() {
     else stopPerf();
     // Never stay clickable while a game is in front.
     if (mode === 'game') { hovering = false; win.setIgnoreMouseEvents(true, { forward: true }); win.webContents.send('hover', false); }
-    win.webContents.send('mode', { mode, app: fullscreenProc });
+    trackGame();
+    win.webContents.send('mode', modeInfo());
     syncHelper();
-  }
+  } else if (trackGame()) win.webContents.send('mode', modeInfo());   // straight from one game to another
   // (An eye break is always shown, even when the notch is set to hide for games / video.)
   const hide = !eyeShowing && ((mode === 'video' && settings.hideFullscreen) || (mode === 'game' && settings.gameMode === 'hide'));
   if (hide && win.isVisible()) win.hide();
@@ -1056,6 +1077,7 @@ function onHelperMessage(msg) {
     fullscreenApp = !!msg.v;
     fullscreenProc = msg.app || '';
     fullscreenCls = msg.cls || '';
+    fullscreenPid = msg.pid || 0;
     updateVisibility();
     return;
   }

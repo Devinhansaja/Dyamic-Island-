@@ -73,10 +73,9 @@
 
     <!-- On a call -->
     <section class="view v-call">
-      <div class="c-icon" id="cIcon"><svg><use href="#i-phone"/></svg></div>
-      <div class="c-text"><b id="cApp"></b><span id="cTime">0:00</span></div>
-      <button class="c-btn mute" id="cMute" title="Mute microphone"><svg class="on"><use href="#i-mic"/></svg><svg class="off"><use href="#i-mic-off"/></svg></button>
-      <button class="c-btn end" id="cEnd" title="End call"><svg><use href="#i-phone-down"/></svg></button>
+      <!-- only the time, as small as the music line; mute / end are in the open panel's top bar -->
+      <svg class="on"><use href="#i-phone"/></svg><svg class="off"><use href="#i-mic-off"/></svg>
+      <span id="cTime">0:00</span>
     </section>
 
     <!-- Focus timer card: the line around the edge shrinks as time runs out -->

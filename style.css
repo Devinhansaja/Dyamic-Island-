@@ -158,11 +158,15 @@ html[data-theme=white] #panel { box-shadow: 0 0 0 .5px rgba(0, 0, 0, .12); }
 #notch[data-state=game] #panel { width: 620px; height: 24px; border-radius: 0 0 12px 12px; }
 #notch[data-state=game] .ear  { width: 7px; height: 7px; }
 
-#notch[data-state=call] #panel { width: 270px; height: 36px; border-radius: 0 0 18px 18px; box-shadow: 0 10px 24px -10px var(--shadow); }
+/* on a call: as wide as the "Line" look, and only just tall enough to read the time */
+#notch { --call-h: 16px; }
+#notch.idle-small { --call-h: 18px; }
+#notch[data-state=call] #panel { width: var(--idle-w); height: var(--call-h); border-radius: 0 0 8px 8px; }
+#notch.idle-small[data-state=call] #panel { width: var(--idle-small-w); border-radius: 0 0 10px 10px; }
 #notch[data-state=ring] #panel { width: 380px; height: 70px; border-radius: 0 0 28px 28px; box-shadow: 0 16px 34px -12px var(--shadow); }
 #notch[data-state=timer] #panel { width: 360px; height: 118px; border-radius: 0 0 36px 36px; box-shadow: 0 18px 36px -12px var(--shadow); }
 #notch[data-state=timer] .ear { width: 14px; height: 14px; }
-#notch[data-state=call] .ear { width: 9px; height: 9px; }
+#notch[data-state=call] .ear { width: 5px; height: 5px; }
 #notch[data-state=ring] .ear { width: 14px; height: 14px; }
 #notch[data-state=welcome] #panel { width: 400px; height: 124px; border-radius: 0 0 38px 38px; box-shadow: 0 18px 40px -12px var(--shadow); }
 #notch[data-state=eyes] #panel { width: 440px; height: 112px; border-radius: 0 0 34px 34px; box-shadow: 0 18px 36px -12px var(--shadow); }
@@ -442,23 +446,11 @@ html[data-theme=white] .v-welcome video { filter: invert(1); }   /* black writin
 .e-bar b { display: block; height: 100%; width: 100%; background: #64d2ff; border-radius: 2px; transition: width .25s linear; }
 
 /* ---------------- calls */
-.v-call { width: 270px; height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 9px; }
-.c-icon { width: 22px; height: 22px; border-radius: 7px; flex: none; display: grid; place-items: center; background: var(--green) center / cover no-repeat; color: #fff; }
-.c-icon svg { width: 13px; height: 13px; }
-.c-icon.logo { background-color: transparent; background-size: 20px; }
-.c-icon.logo svg { display: none; }
-.c-text { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px; font-size: 12px; white-space: nowrap; overflow: hidden; }
-.c-text b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
-.c-text span { color: var(--green); font-family: var(--mono); font-variant-numeric: tabular-nums; font-weight: 600; }
-.c-btn { width: 28px; height: 28px; border-radius: 50%; flex: none; display: grid; place-items: center; color: #fff; background: var(--card-2); transition: background .2s, transform .12s; }
-.c-btn:active { transform: scale(.88); }
-.c-btn svg { width: 15px; height: 15px; }
-.c-btn.mute .off { display: none; }
-#notch.mic-muted .c-btn.mute { background: #fff; color: #000; }
-#notch.mic-muted .c-btn.mute .on { display: none; }
-#notch.mic-muted .c-btn.mute .off { display: block; }
-.c-btn.end { background: var(--red); }
-.c-btn.end:hover { filter: brightness(1.1); }
+.v-call { width: var(--idle-w); height: var(--call-h); display: flex; align-items: center; justify-content: center; gap: 4px; color: var(--green); font: 600 10px/1 var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#notch.idle-small .v-call { width: var(--idle-small-w); }
+.v-call svg { width: 9px; height: 9px; flex: none; }
+.v-call .off, #notch.mic-muted .v-call .on { display: none; }
+#notch.mic-muted .v-call .off { display: block; color: var(--red); }   /* microphone muted */
 
 .v-ring { width: 380px; height: 70px; display: flex; align-items: center; gap: 12px; padding: 4px 16px 0 14px; }
 .r-avatar { width: 42px; height: 42px; border-radius: 50%; flex: none; display: grid; place-items: center; background: var(--card-2) center / cover no-repeat; animation: ringPulse 1.6s ease-out infinite; }
