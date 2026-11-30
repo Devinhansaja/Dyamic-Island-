@@ -20,6 +20,7 @@ const DEFAULTS = {
   hideFullscreen: true,       // full-screen video
   gameMode: 'stats',          // during games: 'stats' | 'hide' | 'normal'
   gameShowNet: true,
+  gameFps: true,              // FPS on the game strip (once Windows lets this account read it)
   expandOnHover: true,
   hoverDelay: 0.5,            // seconds the mouse must rest on the notch before it opens
   launchAtLogin: false,
@@ -203,6 +204,7 @@ function setSetting(key, value) {
     if (mode === 'game' && value === 'stats') startPerf(); else stopPerf();
     updateVisibility();
   }
+  if (key === 'gameMode' || key === 'gameFps') syncFps();
   if (key === 'clipLimit') trimClips();
   if (key === 'theme') applyTheme();
   if (['hideWindowsVolume', 'volumeHud', 'brightnessHud', 'notifEnabled', 'hideWindowsNotifs'].includes(key)) syncHelper();
@@ -396,7 +398,7 @@ function updateVisibility() {
     trackGame();
     win.webContents.send('mode', modeInfo());
     syncHelper();
-  } else if (trackGame()) win.webContents.send('mode', modeInfo());   // straight from one game to another
+  } else if (trackGame()) { win.webContents.send('mode', modeInfo()); syncFps(); }   // straight from one game to another
   // (An eye break is always shown, even when the notch is set to hide for games / video.)
   const hide = !eyeShowing && ((mode === 'video' && settings.hideFullscreen) || (mode === 'game' && settings.gameMode === 'hide'));
   if (hide && win.isVisible()) win.hide();
@@ -1057,9 +1059,48 @@ function syncHelper() {
   if (settings.dockEnabled) reserveDock();
   helperCmd(`trayapps ${settings.menuBar && settings.menuBarTray ? 1 : 0}`);
   if (settings.menuBar) reserveMenuBar();
+  syncFps();
 }
 
+/* ------------------------------------------------------------------ FPS
+   Frames per second of the game in front, read by the helper from Windows' event tracing (the way
+   PresentMon does it: nothing is loaded into the game). Windows only allows that to administrators
+   and to its "Performance Log Users" group, so Settings has a button that adds this account to
+   the group (Windows asks for permission; it counts from the next sign-in) or takes it out again. */
+let fpsAccess = { now: false, account: false, sid: '', busy: false, failed: false };
+function syncFps() {
+  const pid = mode === 'game' && settings.gameMode === 'stats' && settings.gameFps ? Number(gameKey.split('|').pop()) || 0 : 0;
+  if (!pid) perf.fps = null;
+  helperCmd(`fps ${pid}`);
+}
+function sendFpsAccess() {
+  const { sid, ...info } = { ...fpsAccess, known: !!fpsAccess.sid };
+  broadcast('fps:access', info);
+}
+ipcMain.on('fps:check', () => { helperCmd('fpsstate'); sendFpsAccess(); });
+ipcMain.on('fps:allow', (_e, on) => {
+  if (fpsAccess.busy || !/^S-1-\d+(-\d+)+$/.test(fpsAccess.sid)) return;
+  fpsAccess = { ...fpsAccess, busy: true, failed: false };
+  sendFpsAccess();
+  // The administrator part is only this one fixed command (Windows' own module, by its full path).
+  const inner = `try { Import-Module "$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\Modules\\Microsoft.PowerShell.LocalAccounts" -ErrorAction Stop; `
+    + `${on ? 'Add' : 'Remove'}-LocalGroupMember -SID 'S-1-5-32-559' -Member '${fpsAccess.sid}' -ErrorAction Stop } `
+    + "catch { if ($_.FullyQualifiedErrorId -notmatch 'MemberExists|MemberNotFound') { exit 1 } }";
+  const outer = 'try { $p = Start-Process "$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Verb RunAs -WindowStyle Hidden -PassThru -Wait '
+    + `-ArgumentList '-NoProfile -NonInteractive -EncodedCommand ${Buffer.from(inner, 'utf16le').toString('base64')}' -ErrorAction Stop; exit $p.ExitCode } catch { exit 2 }`;
+  require('child_process').execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(outer, 'utf16le').toString('base64')], { windowsHide: true }, (err) => {
+    fpsAccess = { ...fpsAccess, busy: false, failed: !!err };
+    sendFpsAccess();
+    helperCmd('fpsstate');
+  });
+});
+
 function onHelperMessage(msg) {
+  if (msg.t === 'fpsstate') {
+    fpsAccess = { ...fpsAccess, now: !!msg.now, account: !!msg.account, sid: String(msg.sid || '') };
+    sendFpsAccess();
+    return;
+  }
   if (typeof msg.t === 'string' && msg.t.startsWith('dock')) { onDockMessage(msg); return; }
   if (msg.t === 'trayapps') {
     trayApps = Array.isArray(msg.apps) ? msg.apps : [];
@@ -1085,6 +1126,7 @@ function onHelperMessage(msg) {
     perf.down = msg.down;
     perf.up = msg.up;
     if (typeof msg.gpu === 'number' && msg.gpu >= 0 && !nvidiaOk) perf.gpu = msg.gpu;
+    perf.fps = typeof msg.fps === 'number' ? msg.fps : null;   // null: not allowed / off, -1: no frames yet
     sendPerf();
     return;
   }
@@ -1611,7 +1653,7 @@ setInterval(fetchWeather, 20 * 60 * 1000);
 
 /* ------------------------------------------------------------------ in-game performance */
 
-const perf = { cpu: 0, ram: 0, gpu: null, temp: null, vram: null, vramTotal: null, down: 0, up: 0 };
+const perf = { fps: null, cpu: 0, ram: 0, gpu: null, temp: null, vram: null, vramTotal: null, down: 0, up: 0 };
 let perfOn = false;
 let smi = null;
 let nvidiaOk = false;

@@ -117,6 +117,23 @@ showDlDir();
 
 api.onSettings((s) => { S = s; render(); showDlDir(); });
 
+// Permission to read FPS: where it stands + one button (Allow / Remove).
+function renderFpsAccess(a) {
+  const b = $('fpsBtn');
+  b.disabled = !!a.busy || !a.known;
+  b.textContent = a.account ? 'Remove' : 'Allow';
+  b.onclick = () => api.fpsAllow(!a.account);
+  $('fpsStatus').textContent = !a.known ? 'Checking…'
+    : a.busy ? 'Waiting for Windows…'
+    : a.failed ? 'Not changed: Windows was not given permission'
+    : a.account && a.now ? 'Allowed'
+    : a.account ? 'Almost there: sign out of Windows and back in (or restart)'
+    : a.now ? 'Works until you sign out'
+    : 'Not allowed yet';
+}
+api.onFpsAccess(renderFpsAccess);
+api.fpsCheck();
+
 // Updates: status line + one button (check, or install when a new version is waiting).
 function renderUpdate(u) {
   if (!u) return;

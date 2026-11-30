@@ -32,6 +32,10 @@ contextBridge.exposeInMainWorld('isle', {
   mbHit: (rects) => ipcRenderer.send('mb:hit', rects),
   mbDo: (what, arg) => ipcRenderer.send('mb:do', what, arg),
   mbTall: (tall) => ipcRenderer.send('mb:tall', tall),
+  // FPS permission
+  fpsCheck: () => ipcRenderer.send('fps:check'),
+  fpsAllow: (on) => ipcRenderer.send('fps:allow', on),
+  onFpsAccess: on('fps:access'),
   // dock
   onDockApps: on('dock:apps'),
   onDockHover: on('dock:hover'),

@@ -295,7 +295,8 @@
           <div class="label">Pinned apps<small>Right-click an icon to keep or remove it, drag icons to move them, drag one up out of the Dock to remove it</small></div>
           <button class="btn" data-action="dock-import">Copy from taskbar</button>
         </div>
-      </div>      <p class="note">The Dock hides while a game or video is full-screen.</p>
+      </div>
+      <p class="note">The Dock hides while a game or video is full-screen.</p>
     </section>
 
     <!-- Gaming -->
@@ -314,9 +315,17 @@
           <div class="label">Network speed<small>Download and upload in the performance strip</small></div>
           <input type="checkbox" class="switch" data-key="gameShowNet">
         </div>
+        <div class="row" data-needs-value="gameMode=stats">
+          <div class="label">FPS<small>The game's frames per second in the performance strip</small></div>
+          <input type="checkbox" class="switch" data-key="gameFps">
+        </div>
+        <div class="row" data-needs="gameFps">
+          <div class="label">Permission to read FPS<small id="fpsStatus">Checking…</small></div>
+          <button class="btn" id="fpsBtn" disabled>Allow</button>
+        </div>
       </div>
       <p class="note">The performance strip shows CPU, GPU load and temperature, VRAM and RAM, and stays click-through so it never gets in the way. GPU temperature and VRAM come from NVIDIA's driver; other GPUs show load only.</p>
-      <p class="note">FPS isn't shown: Windows only gives frame timing to apps running as administrator.</p>
+      <p class="note">Windows only lets administrators and its "Performance Log Users" group read frame rates. Allow adds your Windows account to that group, for every app you run (Windows asks for an administrator's OK). It counts after you sign out of Windows and back in; Remove undoes it. Isle reads FPS from Windows and loads nothing into the game.</p>
       <p class="note">Games in exclusive full-screen mode draw above every other window. Use borderless or windowed full-screen to see the strip.</p>
     </section>
 

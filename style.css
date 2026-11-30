@@ -155,7 +155,9 @@ html[data-theme=white] #panel { box-shadow: 0 0 0 .5px rgba(0, 0, 0, .12); }
 #notch.live-line.priv-on[data-state=live] #panel { width: calc(var(--idle-w) + 16px); }
 #notch.live-line[data-state=live] .ear { width: 5px; height: 5px; }
 
-#notch[data-state=game] #panel { width: 620px; height: 24px; border-radius: 0 0 12px 12px; }
+#notch { --game-w: 620px; }
+#notch.has-fps { --game-w: 690px; }
+#notch[data-state=game] #panel { width: var(--game-w); height: 24px; border-radius: 0 0 12px 12px; }
 #notch[data-state=game] .ear  { width: 7px; height: 7px; }
 
 /* on a call: as wide as the "Line" look, and only just tall enough to read the time */
@@ -356,7 +358,7 @@ html[data-theme=white] .bubble { box-shadow: 0 0 0 .5px rgba(0, 0, 0, .12); }
 
 /* ---------------- game performance strip */
 .v-game {
-  width: 620px;
+  width: var(--game-w);
   height: 24px;
   display: flex;
   align-items: center;
@@ -373,6 +375,7 @@ html[data-theme=white] .bubble { box-shadow: 0 0 0 .5px rgba(0, 0, 0, .12); }
 .v-game em.hot { color: var(--red); }
 .v-game .net em { color: var(--fg2); }
 .v-game .net em + em { margin-left: 6px; }
+#notch:not(.has-fps) .v-game .fps,
 #notch.no-game-net .v-game .net,
 #notch.no-vram .v-game #gVramWrap { display: none; }
 

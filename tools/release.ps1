@@ -5,7 +5,8 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
     [string]$Notes = '',
-    [switch]$NoWinget   # don't send this version to winget
+    [switch]$NoWinget,  # don't send this version to winget
+    [string]$Trailer = ''   # a line for the end of the commit message (e.g. Co-Authored-By: ...)
 )
 $ErrorActionPreference = 'Stop'
 $src = Split-Path $PSScriptRoot -Parent
@@ -37,7 +38,8 @@ $setup = Join-Path $dist 'Isle-Setup.exe'
 
 # 3. Git + GitHub release
 git add -A
-git commit -m "Isle $Version" | Out-Host
+$message = @('-m', "Isle $Version"); if ($Trailer) { $message += '-m', $Trailer }
+git commit @message | Out-Host
 git tag "v$Version"
 git push origin HEAD --tags | Out-Host
 if (-not $Notes) { $Notes = "Isle $Version" }

@@ -262,6 +262,176 @@ namespace IsleNative {
     }
   }
 
+  // ---- FPS of the game in front, from Windows' own event tracing (ETW), the way PresentMon does it:
+  // Windows reports every frame a program presents, and the ones of the game's process are counted.
+  // Nothing is loaded into the game. Windows only lets administrators and members of its
+  // "Performance Log Users" group do this; otherwise Start() says "denied".
+  public static class Fps {
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern uint StartTraceW(out ulong h, string name, IntPtr props);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern uint ControlTraceW(ulong h, string name, IntPtr props, uint code);
+    [DllImport("advapi32.dll")] static extern uint EnableTraceEx2(ulong h, ref Guid provider, uint code, byte level, ulong any, ulong all, uint timeout, IntPtr prm);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern ulong OpenTraceW(IntPtr logfile);
+    [DllImport("advapi32.dll")] static extern uint ProcessTrace([In] ulong[] handles, uint count, IntPtr start, IntPtr end);
+    [DllImport("advapi32.dll")] static extern uint CloseTrace(ulong h);
+    delegate void OnEvent(IntPtr record);
+
+    // (Named after this helper, so its guard program can stop exactly this one if it's killed.)
+    static readonly string Name = "IsleFps-" + System.Diagnostics.Process.GetCurrentProcess().Id;
+    const long Second = 10000000;   // event times are in 100 ns
+    const int DXGI = unchecked((int)0xca11c036), D3D9 = 0x783aca0a, KERNEL = unchecked((int)0x802ec45a);   // how their ids start
+    static readonly object gate = new object();
+    static ulong session;
+    static int target;
+    static OnEvent callback;
+    // Times of the latest frames: one list per swap chain (a game can have a small extra one, e.g.
+    // an overlay's), and one from the graphics kernel for Vulkan / OpenGL games.
+    static readonly System.Collections.Generic.Dictionary<ulong, System.Collections.Generic.List<long>> chains = new System.Collections.Generic.Dictionary<ulong, System.Collections.Generic.List<long>>();
+    static readonly System.Collections.Generic.List<long> kernel = new System.Collections.Generic.List<long>();
+
+    static IntPtr Props() {   // EVENT_TRACE_PROPERTIES (120 bytes) with room for the session name
+      int size = 120 + 2 * 256;
+      IntPtr p = Marshal.AllocHGlobal(size);
+      for (int i = 0; i < size; i += 4) Marshal.WriteInt32(p, i, 0);
+      Marshal.WriteInt32(p, 0, size);
+      Marshal.WriteInt32(p, 40, 1);         // clock: QueryPerformanceCounter
+      Marshal.WriteInt32(p, 44, 0x20000);   // WNODE_FLAG_TRACED_GUID
+      Marshal.WriteInt32(p, 48, 64);        // buffers of 64 KB
+      Marshal.WriteInt32(p, 52, 4);
+      Marshal.WriteInt32(p, 56, 32);
+      Marshal.WriteInt32(p, 64, 0x100);     // real time, no file
+      Marshal.WriteInt32(p, 68, 1);         // hand events over every second
+      Marshal.WriteInt32(p, 116, 120);      // where the name goes
+      return p;
+    }
+
+    static void StopLeftover() {
+      IntPtr p = Props();
+      try { ControlTraceW(0, Name, p, 1 /* stop */); } catch { } finally { Marshal.FreeHGlobal(p); }
+    }
+
+    // Only these events (so Windows doesn't record all the rest of what a provider can report).
+    static uint Enable(string provider, ulong keywords, params ushort[] ids) {
+      IntPtr f = Marshal.AllocHGlobal(4 + 2 * ids.Length), d = Marshal.AllocHGlobal(16), e = Marshal.AllocHGlobal(48);
+      try {
+        Marshal.WriteByte(f, 0, 1); Marshal.WriteByte(f, 1, 0); Marshal.WriteInt16(f, 2, (short)ids.Length);
+        for (int i = 0; i < ids.Length; i++) Marshal.WriteInt16(f, 4 + 2 * i, (short)ids[i]);
+        Marshal.WriteInt64(d, 0, f.ToInt64()); Marshal.WriteInt32(d, 8, 4 + 2 * ids.Length); Marshal.WriteInt32(d, 12, unchecked((int)0x80000200));   // by event id
+        for (int i = 0; i < 48; i += 4) Marshal.WriteInt32(e, i, 0);
+        Marshal.WriteInt32(e, 0, 2); Marshal.WriteInt64(e, 32, d.ToInt64()); Marshal.WriteInt32(e, 40, 1);
+        var g = new Guid(provider);
+        return EnableTraceEx2(session, ref g, 1 /* enable */, 5, keywords, 0, 0, e);
+      } finally { Marshal.FreeHGlobal(f); Marshal.FreeHGlobal(d); Marshal.FreeHGlobal(e); }
+    }
+
+    // Starts counting: "ok", "denied" (no permission) or "error <number>".
+    public static string Start() {
+      lock (gate) {
+        if (session != 0) return "ok";
+        IntPtr p = Props();
+        uint rc = StartTraceW(out session, Name, p);
+        Marshal.FreeHGlobal(p);
+        if (rc == 183) {   // still running from before
+          StopLeftover();
+          p = Props(); rc = StartTraceW(out session, Name, p); Marshal.FreeHGlobal(p);
+        }
+        if (rc != 0) { session = 0; return rc == 5 ? "denied" : "error " + rc; }
+        uint a = Enable("ca11c036-0102-4a2d-a6ad-f03cfed5d3c9", 0x2, 42, 55);       // DirectX 10-12: Present
+        uint b = Enable("783aca0a-790e-4d7f-8451-aa850511c6b9", 0x2, 1);            // DirectX 9: Present
+        uint c = Enable("802ec45a-1e99-4b83-9920-87c98277ba9d", 0x8000000, 184);    // graphics kernel: Present
+        if (a != 0 && b != 0 && c != 0) { StopSession(); return a == 5 ? "denied" : "error " + a; }
+
+        IntPtr log = Marshal.AllocHGlobal(448);   // EVENT_TRACE_LOGFILEW
+        IntPtr name = Marshal.StringToHGlobalUni(Name);
+        for (int i = 0; i < 448; i += 4) Marshal.WriteInt32(log, i, 0);
+        if (callback == null) callback = Record;
+        Marshal.WriteIntPtr(log, 8, name);
+        Marshal.WriteInt32(log, 28, 0x10000100);   // real time, as event records
+        Marshal.WriteIntPtr(log, 424, Marshal.GetFunctionPointerForDelegate(callback));
+        ulong mine = session;
+        ulong trace = OpenTraceW(log);
+        int err = Marshal.GetLastWin32Error();
+        if (trace == ulong.MaxValue) { Marshal.FreeHGlobal(log); Marshal.FreeHGlobal(name); StopSession(); return err == 5 ? "denied" : "error " + err; }
+        var t = new System.Threading.Thread(() => {
+          try { ProcessTrace(new[] { trace }, 1, IntPtr.Zero, IntPtr.Zero); } catch { }   // until the session is stopped
+          CloseTrace(trace);
+          lock (gate) { if (session == mine) StopSession(); }   // stopped by something else: can be started again
+          Marshal.FreeHGlobal(log); Marshal.FreeHGlobal(name);
+        });
+        t.IsBackground = true;
+        t.Start();
+        return "ok";
+      }
+    }
+    static void StopSession() {
+      if (session == 0) return;
+      IntPtr p = Props();
+      ControlTraceW(session, null, p, 1);
+      Marshal.FreeHGlobal(p);
+      session = 0;
+    }
+    public static bool Running { get { return session != 0; } }
+    public static void Stop() { lock (gate) { StopSession(); target = 0; Clear(); } }
+    static void Clear() { lock (chains) { chains.Clear(); kernel.Clear(); } }
+
+    // The game's process.
+    public static void Target(int pid) { if (pid != target) { target = pid; Clear(); } }
+
+    static void Record(IntPtr r) {
+      try {
+        if (target == 0 || Marshal.ReadInt32(r, 12) != target) return;
+        long time = Marshal.ReadInt64(r, 16);
+        int provider = Marshal.ReadInt32(r, 24);
+        lock (chains) {
+          if (provider == KERNEL) { Add(kernel, time); return; }
+          if (provider != DXGI && provider != D3D9) return;
+          int ptr = (Marshal.ReadInt16(r, 4) & 0x20) != 0 ? 4 : 8;   // a 32-bit or a 64-bit game
+          int len = (ushort)Marshal.ReadInt16(r, 86);
+          IntPtr data = Marshal.ReadIntPtr(r, 96);
+          if (data == IntPtr.Zero || len < ptr + 4) return;
+          // (DXGI_PRESENT_TEST only asks whether a frame could be shown: not a frame.)
+          if (provider == DXGI && (Marshal.ReadInt32(data, ptr) & 1) != 0) return;
+          ulong chain = ptr == 4 ? (uint)Marshal.ReadInt32(data) : (ulong)Marshal.ReadInt64(data);
+          System.Collections.Generic.List<long> list;
+          if (!chains.TryGetValue(chain, out list)) {
+            if (chains.Count > 30) chains.Clear();
+            chains[chain] = list = new System.Collections.Generic.List<long>();
+          }
+          Add(list, time);
+        }
+      } catch { }
+    }
+    static void Add(System.Collections.Generic.List<long> l, long time) {
+      l.Add(time);
+      if (l.Count > 4000) l.RemoveRange(0, 2000);
+    }
+
+    // Frames per second over the last second of a list (0 when it has stopped).
+    static double Rate(System.Collections.Generic.List<long> l, long now) {
+      if (l.Count < 2) return 0;
+      long last = l[l.Count - 1];
+      if (now - last > 3 * Second) { l.Clear(); return 0; }   // (events arrive up to ~1 s late)
+      int i = l.Count - 1;
+      while (i > 0 && last - l[i - 1] <= Second) i--;
+      double span = last - l[i];
+      double fps = span > 0 ? (l.Count - 1 - i) * (double)Second / span : 0;
+      if (i > 0) l.RemoveRange(0, i);
+      return fps;
+    }
+
+    // The game's frames per second now, or -1 when there are none to count.
+    public static int Value() {
+      if (session == 0 || target == 0) return -1;
+      lock (chains) {
+        long now = DateTime.UtcNow.ToFileTimeUtc();
+        double best = 0;
+        foreach (var l in chains.Values) best = Math.Max(best, Rate(l, now));
+        double k = Rate(kernel, now);
+        if (best < 5) best = Math.Max(best, k);   // no DirectX frames to speak of: Vulkan / OpenGL
+        return best >= 0.5 ? (int)Math.Round(best) : -1;
+      }
+    }
+  }
+
   public static class Audio {
     static IAudioEndpointVolume Vol() {
       var en = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator;
@@ -2147,6 +2317,12 @@ function Invoke-Cmd([string]$line) {
             $script:perfGpu = ($f.Count -gt 1) -and ($f[1] -eq '1')
             if ($script:perf) { $null = [IsleNative.Perf]::Net() }
         }
+        # fps <process id of the game> | 0
+        'fps'    {
+            $script:fpsPid = [int]$a.Trim()
+            if ($script:fpsPid) { $script:fpsOk = [IsleNative.Fps]::Start() -eq 'ok'; [IsleNative.Fps]::Target($script:fpsPid) } else { [IsleNative.Fps]::Stop() }
+        }
+        'fpsstate' { Send-FpsState }
     }
     if ($isMedia) { $script:forceMedia = $true }
 }
@@ -2371,6 +2547,8 @@ $script:tbHidden = $false
 $script:tbPeekUntil = 0
 $script:lastTrayWnd = -1     # Explorer's taskbar window (-1: not looked yet)
 $script:lastOutputs = ''     # the sound outputs list last sent
+$script:fpsPid = 0           # the game whose FPS is read
+$script:fpsOk = $false
 $script:trayOn = $false
 $script:lastTray = ''
 function Set-TaskbarMode([string]$mode) {
@@ -2500,7 +2678,8 @@ function Update-Notif {
 # If Isle is force-closed (Task Manager, crash), Windows kills this helper at once, before it can
 # put Windows' volume / brightness bar back (it's kept transparent while Isle runs). Programs this
 # helper starts are not killed with it, so a tiny guard program waits for the helper to end and
-# then restores that bar. It's compiled once (a few KB) into Isle's local app-data folder.
+# then restores that bar, and ends the helper's FPS tracing (Windows would keep it running).
+# It's compiled once (a few KB) into Isle's local app-data folder.
 $guardSource = @'
 using System; using System.Diagnostics; using System.Runtime.InteropServices; using System.Text;
 static class IsleGuard {
@@ -2511,10 +2690,16 @@ static class IsleGuard {
   [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr h, uint k, byte a, uint f);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
   [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
+  [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern uint ControlTraceW(ulong h, string name, byte[] props, uint code);
   static void Main(string[] args) {
     int pid;
     if (args.Length < 1 || !int.TryParse(args[0], out pid)) return;
     try { Process.GetProcessById(pid).WaitForExit(); } catch { }
+    try {
+      var props = new byte[632];
+      BitConverter.GetBytes(props.Length).CopyTo(props, 0); BitConverter.GetBytes(0x20000).CopyTo(props, 44); BitConverter.GetBytes(120).CopyTo(props, 116);
+      ControlTraceW(0, "IsleFps-" + pid, props, 1);
+    } catch { }
     IntPtr h = IntPtr.Zero;
     while ((h = FindWindowEx(IntPtr.Zero, h, "XamlExplorerHostIslandWindow", null)) != IntPtr.Zero) {
       RECT r; GetWindowRect(h, out r);
@@ -2531,13 +2716,24 @@ static class IsleGuard {
 '@
 try {
     $guardDir = Join-Path $env:LOCALAPPDATA 'Isle'
-    $guardExe = Join-Path $guardDir 'IsleGuard-1.exe'
+    $guardExe = Join-Path $guardDir 'IsleGuard-2.exe'
     if (-not (Test-Path $guardExe)) {
         New-Item -ItemType Directory -Force $guardDir | Out-Null
         Add-Type -TypeDefinition $guardSource -OutputAssembly $guardExe -OutputType WindowsApplication
     }
     Start-Process -FilePath $guardExe -ArgumentList $PID -WindowStyle Hidden
 } catch {}
+
+# May this account read frame rates? now: this sign-in can; account: it's in Windows'
+# "Performance Log Users" group (which a sign-in only picks up when it starts).
+function Send-FpsState {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $admin = ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $now = $admin -or [bool]@($id.Groups | Where-Object { $_.Value -eq 'S-1-5-32-559' }).Count
+    $account = $now
+    try { $account = [bool]@(Get-LocalGroupMember -SID 'S-1-5-32-559' -ErrorAction Stop | Where-Object { $_.SID.Value -eq $id.User.Value }).Count } catch {}
+    Send-Msg ([ordered]@{ t = 'fpsstate'; now = $now; account = $account; sid = $id.User.Value })
+}
 
 # ---------------------------------------------------------------- Main loop
 # (The old volume-key hook, [IsleNative.Keys], is no longer started: hiding the pop-up window
@@ -2588,12 +2784,12 @@ while ($true) {
     $script:stepAt = $clock.ElapsedMilliseconds
     while ($readTask.IsCompleted) {
         $line = $readTask.Result
-        if ($null -eq $line) { [IsleNative.Dnd]::Restore(); [IsleNative.Osd]::Restore(); Restore-Dock; exit }   # stdin closed: the app is gone
+        if ($null -eq $line) { [IsleNative.Fps]::Stop(); [IsleNative.Dnd]::Restore(); [IsleNative.Osd]::Restore(); Restore-Dock; exit }   # stdin closed: the app is gone
         Invoke-Cmd $line
         $readTask = $stdin.ReadLineAsync()
     }
 
-    if ((Test-Due 'parent' 3000) -and $ParentPid -gt 0 -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { [IsleNative.Dnd]::Restore(); [IsleNative.Osd]::Restore(); Restore-Dock; exit }
+    if ((Test-Due 'parent' 3000) -and $ParentPid -gt 0 -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { [IsleNative.Fps]::Stop(); [IsleNative.Dnd]::Restore(); [IsleNative.Osd]::Restore(); Restore-Dock; exit }
 
     # Safety-net poll for volume (events normally report it within milliseconds).
     Mark-Step 'start'
@@ -2717,6 +2913,10 @@ while ($true) {
         $n = [IsleNative.Perf]::Net()
         $msg = [ordered]@{ t = 'perf'; down = $n[0]; up = $n[1] }
         if ($script:perfGpu) { $msg.gpu = [IsleNative.Perf]::Gpu() }
+        if ($script:fpsPid) {
+            if (-not [IsleNative.Fps]::Running -and (Test-Due 'fps' 10000)) { $script:fpsOk = [IsleNative.Fps]::Start() -eq 'ok' }
+            if ($script:fpsOk) { $msg.fps = [IsleNative.Fps]::Value() }   # (-1: no frames yet)
+        }
         Send-Msg $msg
     }
 

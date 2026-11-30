@@ -31,8 +31,8 @@ Set-Location $env:TEMP
 Stop-Isle
 # The helper's small guard program (it puts the Windows volume pop-up back, then exits) and
 # helper scripts from the old install can linger a moment.
-for ($i = 0; $i -lt 12 -and (Get-Process IsleGuard-1 -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
-Get-Process IsleGuard-1 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+for ($i = 0; $i -lt 12 -and (Get-Process IsleGuard-* -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
+Get-Process IsleGuard-* -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -and $_.CommandLine -like "*$dest*" -and $_.ProcessId -ne $PID } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }

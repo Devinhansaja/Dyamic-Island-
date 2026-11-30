@@ -1332,6 +1332,11 @@ function rate(bps) {
 }
 
 api.onPerf((p) => {
+  // FPS: only once Windows lets Isle read it ("–" until the game shows frames).
+  notch.classList.toggle('has-fps', p.fps != null);
+  $('gFps').textContent = p.fps > 0 ? p.fps : '–';
+  $('gFps').classList.toggle('warn', p.fps > 0 && p.fps < 45 && p.fps >= 30);
+  $('gFps').classList.toggle('hot', p.fps > 0 && p.fps < 30);
   $('gCpu').textContent = p.cpu + '%';
   load($('gCpu'), p.cpu, 70, 90);
   $('gRam').textContent = p.ram + '%';
