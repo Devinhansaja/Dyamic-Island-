@@ -26,6 +26,9 @@ let clipFilter = 'all';
 
 /* ================================================================ state machine */
 
+// Typing in the video link box (and Isle really has the keyboard, not just a focused box left behind).
+const typingLink = () => document.hasFocus() && !!document.activeElement && document.activeElement.id === 'dlUrl';
+
 function setState(s) {
   // An eye break / the welcome comes before everything; anything else waits until it ends.
   if (ui.hold && s !== ui.hold) return;
@@ -107,7 +110,7 @@ api.onHover((h) => {
     }
   } else {
     T.leave = setTimeout(() => {
-      if (document.activeElement && document.activeElement.id === 'dlUrl') return; // typing a link
+      if (typingLink()) return; // typing a link
       if (qrOpen) return;   // the phone code stays until Done
       if (ui.state === 'expanded' || ui.state === 'timer') setState(restingState());
     }, 260);
@@ -994,7 +997,9 @@ async function dlFetch(url) {
 
 async function dlGo(o) {
   if (!dlInfoData) return;
-  await api.dlStart({ url: dlInfoData.url, title: dlInfoData.title, thumb: dlInfoData.thumb, ...o });
+  let r;
+  try { r = await api.dlStart({ url: dlInfoData.url, title: dlInfoData.title, thumb: dlInfoData.thumb, ...o }); } catch { r = { ok: false, error: 'The download couldn\'t start' }; }
+  if (r && r.ok === false) { dlMsg(r.error || 'The download couldn\'t start'); return; }
   $('dlInfo').classList.remove('on');
   $('dlUrl').value = '';
   dlInfoData = null;
@@ -1089,7 +1094,7 @@ api.onVideoLink((url) => {
   clearTimeout(T.autoDl);
   T.autoDl = setTimeout(function closeIfIgnored() {
     if (ui.state !== 'expanded' || ui.tab !== 'downloads') return;
-    if (ui.hovering || dlBusy || (document.activeElement && document.activeElement.id === 'dlUrl')) { T.autoDl = setTimeout(closeIfIgnored, 5000); return; }
+    if (ui.hovering || dlBusy || typingLink()) { T.autoDl = setTimeout(closeIfIgnored, 5000); return; }
     setState(restingState());
   }, 25000);
 });
@@ -1099,7 +1104,8 @@ $('dlPaste').addEventListener('click', async () => { const t = await api.dlClipb
 $('dlFolder').addEventListener('click', () => api.dl('reveal', -1));
 $('dlClear').addEventListener('click', () => api.dl('clear'));
 // Keep the notch open while typing a link.
-$('dlUrl').addEventListener('blur', () => { if (!ui.hovering) setTimeout(() => { if (!ui.hovering && document.activeElement !== $('dlUrl') && ui.state === 'expanded') setState(restingState()); }, 300); });
+// (Clicking another app leaves the box focused inside Isle, but Isle no longer has the keyboard.)
+$('dlUrl').addEventListener('blur', () => { if (!ui.hovering) setTimeout(() => { if (!ui.hovering && !typingLink() && ui.state === 'expanded') setState(restingState()); }, 300); });
 
 /* ================================================================ calls */
 /* Incoming call (from the app's call notification) and on-a-call (a calling app has the mic

@@ -513,9 +513,10 @@ async function lyricsLookup(artist, title, album, durMs) {
   const q = new URLSearchParams({ artist_name: artist, track_name: title });
   if (album) q.set('album_name', album);
   if (durMs) q.set('duration', String(Math.round(durMs / 1000)));
-  const exact = await get('https://lrclib.net/api/get?' + q).catch(() => null);
+  // (a network failure throws, so fetchLyrics tries again later instead of remembering "none")
+  const exact = await get('https://lrclib.net/api/get?' + q);
   if (exact && exact.syncedLyrics) return exact.syncedLyrics;
-  const found = await get('https://lrclib.net/api/search?' + new URLSearchParams({ artist_name: artist, track_name: title })).catch(() => null);
+  const found = await get('https://lrclib.net/api/search?' + new URLSearchParams({ artist_name: artist, track_name: title }));
   const best = (Array.isArray(found) ? found : []).filter((x) => x.syncedLyrics)
     .sort((a, b) => Math.abs((a.duration || 0) * 1000 - durMs) - Math.abs((b.duration || 0) * 1000 - durMs))[0];
   return best && (!durMs || Math.abs(best.duration * 1000 - durMs) < 8000) ? best.syncedLyrics : null;
@@ -699,7 +700,18 @@ app.whenReady().then(() => {
 function remFinish(id, change) {
   const list = (settings.reminders || []).map((r) => (r.id === id ? change(r) : r)).filter(Boolean);
   saveReminders(list);
-  if (remFiring === id) { remFiring = null; remShowing = false; updateVisibility(); }
+  if (remFiring === id) {
+    remFiring = null;
+    remShowing = false;
+    // Over a game the strip is click-through: the reminder's buttons were clickable, now they're gone
+    // (the hover check skips games, so it wouldn't put that back itself).
+    if (mode === 'game' && hovering && win && !win.isDestroyed()) {
+      hovering = false;
+      win.setIgnoreMouseEvents(true, { forward: true });
+      win.webContents.send('hover', false);
+    }
+    updateVisibility();
+  }
   setTimeout(checkReminders, 1500);
 }
 ipcMain.on('rem:add', (_e, r) => {
@@ -707,7 +719,9 @@ ipcMain.on('rem:add', (_e, r) => {
   const at = Number(r && r.at);
   const repeat = REPEATS.includes(r && r.repeat) ? r.repeat : '';
   if (!text || !Number.isFinite(at)) return;
-  const list = [...(settings.reminders || []), { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), text, at: Math.max(at, Date.now() + 5000), repeat, snooze: 0 }];
+  const first = new Date(Math.max(at, Date.now() + 5000));
+  while (repeat === 'weekdays' && (first.getDay() === 0 || first.getDay() === 6)) first.setDate(first.getDate() + 1);
+  const list = [...(settings.reminders || []), { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), text, at: first.getTime(), repeat, snooze: 0 }];
   saveReminders(list.slice(-50));
 });
 ipcMain.on('rem:remove', (_e, id) => remFinish(String(id), () => null));
@@ -747,6 +761,7 @@ function startHelper() {
     }
   });
   helper.stdin.on('error', () => {});
+  helper.on('error', () => {});   // couldn't start (blocked by antivirus / policy): 'exit' or the retry below follows
   helper.on('exit', () => {
     helper = null;
     if (!quitting) setTimeout(startHelper, 3000);
@@ -1129,12 +1144,14 @@ function ytdlp(args) {
 }
 
 // Title, thumbnail and available qualities for a link.
+const webLink = (u) => /^https?:\/\/[^\s]+$/i.test(String(u || ''));
 function videoInfo(url) {
   return new Promise((resolve) => {
+    if (!webLink(url)) return resolve({ ok: false, error: 'That isn\'t a web link (it should start with http:// or https://)' });
     if (!fs.existsSync(YTDLP)) return resolve({ ok: false, error: 'yt-dlp is missing from the bin folder' });
     let out = '';
     let err = '';
-    const p = ytdlp(['-J', '--no-playlist', '--no-warnings', url]);
+    const p = ytdlp(['-J', '--no-playlist', '--no-warnings', '--', url]);
     const timer = setTimeout(() => p.kill(), 45000);
     p.stdout.setEncoding('utf8');
     p.stderr.setEncoding('utf8');
@@ -1200,8 +1217,9 @@ function pushDownloads(now = false) {
 }
 
 function startDownload({ url, kind, height, title, thumb }) {
+  if (!webLink(url)) return { ok: false, error: 'That isn\'t a web link' };
   const dir = downloadDir();
-  fs.mkdirSync(dir, { recursive: true });
+  try { fs.mkdirSync(dir, { recursive: true }); } catch { return { ok: false, error: `Can't save to ${dir} (is that drive still there?). Pick another folder in Settings.` }; }
   const id = ++dlSeq;
   const label = kind === 'audio' ? 'MP3' : height ? `${height}p` : 'Best';
   const item = { id, url, title: title || url, thumb: thumb || null, kind, label, percent: 0, speed: '', eta: '', status: 'downloading', file: null, error: null };
@@ -1219,7 +1237,7 @@ function startDownload({ url, kind, height, title, thumb }) {
     '--progress-template', 'download:[isle] %(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s',
     '--print', 'after_move:[isledone] %(filepath)s',
     '-o', path.join(dir, '%(title).150B [%(id)s].%(ext)s'),
-    ...fmt, url,
+    ...fmt, '--', url,
   ]);
   dlProcs.set(id, p);
   let errText = '';
@@ -1643,7 +1661,12 @@ ipcMain.handle('app:info', () => ({
 }));
 
 ipcMain.on('hit-rect', (_e, r) => { hitRect = r; });
-ipcMain.on('cmd', (_e, line) => helperCmd(String(line)));
+const PAGE_CMDS = new Set(['play', 'next', 'prev', 'seek', 'vol', 'mute', 'bright', 'mbright', 'output', 'controls', 'radio', 'powermode', 'callbtn', 'focusapp', 'micmute']);
+ipcMain.on('cmd', (_e, line) => {
+  const s = String(line || '');
+  if (/[\r\n]/.test(s) || !PAGE_CMDS.has(s.split(' ')[0])) return;
+  helperCmd(s);
+});
 ipcMain.on('menu', () => buildMenu().popup({ window: win }));
 ipcMain.on('open-settings', (_e, section) => openSettings(section));
 ipcMain.on('action', (_e, a) => {
