@@ -59,24 +59,6 @@ const DEFAULTS = {
   eyeMinutes: 20,             // minutes of screen time between eye breaks
   autoUpdate: true,           // look for a new version on GitHub (at start and every 6 hours)
   welcome: 'start',           // "Welcome" in the notch: 'start' (when Windows starts) | 'wake' (also after sleep) | 'off'
-  // Dock (Mac-style app bar at the bottom of the main screen)
-  dockEnabled: false,
-  dockSize: 34,               // icon size, px
-  dockAutoHide: false,        // slide out of sight; back when the mouse touches the bottom edge
-  dockWidth: 'fit',           // 'fit' (just around the icons, Mac) | 'full' (across the whole screen, icons in the middle)
-  dockDisplay: '',            // the monitor the Dock is on ('' = the main monitor)
-  barTheme: 'dark',           // Dock + menu bar look: 'dark' | 'light' | 'glass' (Liquid glass: Windows' frosted blur behind the Dock)
-  macAnimations: true,        // Mac-style animations in the Dock and the menu bar
-  dockMagnify: true,          // icons grow under the mouse
-  dockMagnifyAmount: 2,       // how much (×)
-  dockReserve: true,          // keep its space free: maximized windows stop above it
-  taskbarMode: 'hidden',      // Windows' taskbar while the Dock is on: 'hidden' | 'autohide' | 'normal'
-  menuBar: false,             // Mac-style menu bar at the top: Start, the app in front, background apps, Wi-Fi, sound, battery, clock
-  menuBarBattery: true,       // battery percentage next to its icon
-  menuBarTray: true,          // background (tray) apps
-  dockShowRunning: true,      // also show open apps that aren't pinned
-  dockExtras: true,           // Downloads folder and Recycle Bin at the end
-  dockPins: null,             // pinned apps [{ name, lnk, exe, aumid }]; null = copy the taskbar's once
   weatherAuto: true,          // use Windows Location; weatherCity is the fallback / override
   weatherCity: '',
   weatherUnit: 'c',           // 'c' | 'f'
@@ -118,7 +100,6 @@ let fullscreenApp = false;
 let fullscreenProc = '';
 let fullscreenCls = '';       // window class of the full-screen window
 let fullscreenPid = 0;        // its process
-let appFull = false;          // an ordinary app is full screen: the Dock / menu bar hide until the mouse reaches the edge
 let mode = 'normal';         // 'normal' | 'game' | 'video'
 let eyeShowing = false;       // an eye break is on screen (see "eye breaks")
 let remShowing = false;       // a reminder is on screen (see "reminders")
@@ -216,10 +197,6 @@ function setSetting(key, value) {
   if (key === 'clipLimit') trimClips();
   if (key === 'theme') applyTheme();
   if (['hideWindowsVolume', 'volumeHud', 'brightnessHud', 'notifEnabled', 'hideWindowsNotifs'].includes(key)) syncHelper();
-  if (['dockEnabled', 'taskbarMode', 'dockReserve', 'dockSize', 'dockAutoHide', 'dockWidth', 'dockDisplay'].includes(key)) applyDock();
-  if (key === 'dockDisplay') sendDockDisplays();
-  if (['barTheme', 'dockEnabled'].includes(key)) applyDockGlass();
-  if (['menuBar', 'menuBarTray'].includes(key)) applyMenuBar();
   if (key === 'weatherCity' || key === 'weatherUnit' || key === 'weatherAuto') fetchWeather();
   broadcast('settings', settings);
 }
@@ -257,18 +234,7 @@ function positionSoon() {
   setTimeout(positionWindow, 600);
   setTimeout(() => { positionWindow(); refreshAll(); }, 2000);
 }
-// The Dock, its glass, the menu bar and the widgets are transparent windows too and go
-// invisible the same way (e.g. while the screen settles after Windows starts): same cure.
-// (Not by hiding and showing them: after that Windows' mouse-downs no longer reach a window that
-// can't take focus, so clicks on the Dock did nothing. Repaint them and put them back on top.)
-function refreshBars() {
-  for (const w of [dockGlass, dockWin, mbWin]) {   // glass first: the Dock goes above it
-    if (!w || w.isDestroyed() || !w.isVisible()) continue;
-    if (w.webContents) w.webContents.invalidate();
-    if (!w._parked) { w.setAlwaysOnTop(true, 'pop-up-menu'); w.moveTop(); }
-  }
-}
-function refreshAll() { refreshBars(); refreshNotch(); }
+function refreshAll() { refreshNotch(); }
 
 // A short log of the first minutes after Windows starts Isle (startup.log next to settings.json),
 // to see what went on if something doesn't show up after a restart.
@@ -357,8 +323,7 @@ const SYSTEM_APPS = new Set([
 ]);
 
 // Full-screen windows of ordinary apps (Electron / Chromium apps, Store apps, WPF, WinForms, Qt...)
-// are an app in full screen, not a game: Isle stays as usual there, and (like a Mac) the Dock and
-// menu bar step aside and come back when the mouse touches the bottom / top edge.
+// are an app in full screen, not a game: Isle stays as usual there.
 const APP_CLASSES = /^(Chrome_WidgetWin_\d|ApplicationFrameWindow|Windows\.UI\.Core\.CoreWindow|WinUIDesktopWin32WindowClass|HwndWrapper\[.*|WindowsForms10\..*|Qt\d*\w*QWindow\w*|SunAwtFrame|MozillaWindowClass|Notepad|CabinetWClass|OpusApp|XLMAIN|rctrl_renwnd32)$/;
 function isFullscreenApp() {
   return fullscreenApp && !SYSTEM_APPS.has(fullscreenProc.toLowerCase()) && !VIDEO_APPS.has(fullscreenProc.toLowerCase()) && APP_CLASSES.test(fullscreenCls);
@@ -390,7 +355,7 @@ const modeInfo = () => ({ mode, app: fullscreenProc, played: gamePlayed() });
 
 // Leaving a game / full-screen video only counts once it lasts a moment: Windows' volume pop-up or
 // a short focus change in a game made it flip to "normal" and back, which left the volume HUD stuck
-// over the game strip (and the Dock / menu bar flashing up over the game).
+// over the game strip.
 let leaveFullT = null;
 let leaveFullOk = false;
 function updateVisibility() {
@@ -421,35 +386,7 @@ function updateVisibility() {
     // Capture exclusion only sticks once the window is actually on screen.
     applyTheme();
   }
-  const af = isFullscreenApp() && mode === 'normal';
-  if (af !== appFull) {
-    appFull = af;
-    slog('app full screen', af, fullscreenProc, fullscreenCls);
-    if (dockWin && !dockWin.isDestroyed()) dockWin.webContents.send('dock:fullscreen', af);
-  }
-  updateDockVisibility();
-  updateMenuBarVisibility();
 }
-
-// An app in full screen: the menu bar is out of sight until the mouse touches the top edge
-// (it stays while the mouse is on it or a menu is open). The space it keeps stays kept.
-let mbPeekUntil = 0;
-let mbPeekHidden = false;
-setInterval(() => {
-  if (!mbWin || mbWin.isDestroyed() || !settings.menuBar || mode !== 'normal') return;
-  if (!appFull) {
-    if (mbPeekHidden) { mbPeekHidden = false; setBarShown(mbWin, true); if (win && !win.isDestroyed()) win.moveTop(); }
-    return;
-  }
-  if (!mbWin.isVisible()) return;   // not shown yet at all (still loading)
-  const p = screen.getCursorScreenPoint();
-  const b = screen.getPrimaryDisplay().bounds;
-  if ((p.y <= b.y + 1 && p.x >= b.x && p.x < b.x + b.width) || (barShown(mbWin) && (mbHover || mbTall))) mbPeekUntil = Date.now() + 700;
-  const want = Date.now() < mbPeekUntil;
-  if (want && !barShown(mbWin)) { setBarShown(mbWin, true); if (win && !win.isDestroyed()) win.moveTop(); }
-  if (!want && barShown(mbWin)) { setBarShown(mbWin, false); mbHover = false; }
-  mbPeekHidden = !want;
-}, 60);
 
 /* Hover: the window is click-through; we watch the cursor and only make it
    clickable while it is over the notch's reported hit area. */
@@ -780,475 +717,9 @@ ipcMain.on('rem:snooze', (_e, id, min) => remFinish(String(id), (r) => ({ ...r, 
 // The notch is busy (an eye break, the welcome): again in half a minute.
 ipcMain.on('rem:later', (_e, id) => remFinish(String(id), (r) => ({ ...r, snooze: Date.now() + 30000 })));
 
-/* ------------------------------------------------------------------ dock
-   A Mac-style Dock at the bottom of the main screen: pinned apps, open apps (with a dot),
-   icons that grow under the mouse, Downloads and Recycle Bin. Its own transparent window,
-   click-through except over the Dock itself (like the notch). While it's on, Windows' taskbar
-   is set to auto-hide (back as it was when the Dock is turned off or Isle quits), and the
-   Dock's space is kept free so maximized windows stop above it. Hidden in games / full-screen. */
-const DOCK_WIN_H = 330;   // room above the bar for grown icons, the name label and the right-click menu
-let dockWin = null;
-let dockApps = [];        // open apps, from the helper
-let dockHit = null;       // the Dock's area in the window (from dock.js)
-let dockHover = false;
-let dockLast = '';
-const dockIconWaits = new Map();   // icon request id -> resolve
-let dockIconSeq = 0;
-
-// The Dock and the menu bar sit in the screen space they keep free; Windows tends to push a
-// window out of that space into the remaining area (e.g. when it's shown, or the space changes),
-// which put the menu bar below the top edge. Put such a window straight back where it belongs.
-function keepPlaced(w, where) {
-  let t = 0;
-  const fix = () => {
-    if (!w || w.isDestroyed()) return;
-    const want = where();
-    const b = w.getBounds();
-    if (b.x !== want.x || b.y !== want.y || b.width !== want.width || b.height !== want.height) w.setBounds(want);
-  };
-  w.on('move', () => { clearTimeout(t); t = setTimeout(fix, 30); });
-  w.on('show', () => { fix(); setTimeout(fix, 300); setTimeout(fix, 1500); });
-  return fix;
-}
-// Showing / hiding the Dock and the menu bar. Electron's hide() leaves a window that can't take focus
-// unable to get mouse-downs once it's shown again (clicks on the Dock did nothing after a game or a
-// screen refresh), so a bar is shown once and from then on only made see-through and click-through.
-function barShown(w) { return !!w && !w.isDestroyed() && w.isVisible() && !w._parked; }
-function setBarShown(w, on) {
-  if (!w || w.isDestroyed()) return;
-  if (on) {
-    if (!w.isVisible()) w.showInactive();
-    if (w._parked) { w._parked = false; w.setOpacity(1); }
-    w.setAlwaysOnTop(true, 'pop-up-menu');
-  } else if (barShown(w)) {
-    w._parked = true;
-    w.setOpacity(0);
-    w.setIgnoreMouseEvents(true, { forward: true });
-  }
-}
-const hwndOf = (w) => { const b = w.getNativeWindowHandle(); return b.length >= 8 ? b.readBigUInt64LE(0) : BigInt(b.readUInt32LE(0)); };
-// The bar is at least 40 px tall (Windows won't make the glass layer behind it any thinner).
-const dockBarH = () => Math.max(40, Math.round(Number(settings.dockSize) || 34) + 12);   // icon + padding
-const dockReservePx = () => dockBarH() + (settings.dockWidth === 'full' ? 6 : 5);   // + gap below
-
-// The monitor the Dock is on: the chosen one if it's connected, else the main one.
-function dockDisplay() {
-  return screen.getAllDisplays().find((d) => String(d.id) === String(settings.dockDisplay)) || screen.getPrimaryDisplay();
-}
-function dockBounds() {
-  const { bounds } = dockDisplay();
-  return { x: bounds.x, y: bounds.y + bounds.height - DOCK_WIN_H, width: bounds.width, height: DOCK_WIN_H };
-}
-
-function createDock() {
-  if (dockWin && !dockWin.isDestroyed()) return;
-  dockWin = new BrowserWindow({
-    ...dockBounds(),
-    frame: false, transparent: true, resizable: false, movable: false, minimizable: false, maximizable: false,
-    fullscreenable: false, skipTaskbar: true, hasShadow: false, alwaysOnTop: true, show: false,
-    focusable: false,        // clicking the Dock leaves the app you're in active (so it can be minimized)
-    backgroundColor: '#00000000',
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, spellcheck: false },
-  });
-  dockWin.setAlwaysOnTop(true, 'pop-up-menu');
-  dockWin.setIgnoreMouseEvents(true, { forward: true });
-  dockWin._fix = keepPlaced(dockWin, dockBounds);
-  dockWin.loadFile('dock.html');
-  dockWin.once('ready-to-show', () => { updateDockVisibility(); reserveDock(); });
-  dockWin.webContents.on('did-finish-load', () => { dockWin.webContents.send('dock:apps', dockApps); sendDockDisplays(); dockWin.webContents.send('dock:fullscreen', appFull); });
-  dockWin.on('closed', () => { dockWin = null; dockHit = null; dockHover = false; dockBarRel = null; });
-  dockWin.on('move', placeDockBar);     // e.g. moved to another monitor: the glass follows
-  dockWin.on('resize', placeDockBar);
-  // Its page crashed (it can at start-up, while Windows' graphics are still starting): make it again.
-  dockWin.webContents.on('render-process-gone', (_e, d) => {
-    slog('dock page gone', d && d.reason);
-    setTimeout(() => {
-      if (dockWin && !dockWin.isDestroyed()) { helperCmd(`appbar ${hwndOf(dockWin)} 0`); dockWin.destroy(); }   // its space back first
-      dockWin = null;
-      if (settings.dockEnabled) applyDock();
-    }, 1000);
-  });
-}
-
-function reserveDock() {
-  if (!dockWin || dockWin.isDestroyed()) return;
-  const on = settings.dockReserve && !settings.dockAutoHide && barShown(dockWin);
-  const d = dockDisplay();
-  const mon = screen.dipToScreenRect(null, d.bounds);   // that monitor in real pixels
-  helperCmd(`appbar ${hwndOf(dockWin)} ${on ? Math.round(dockReservePx() * d.scaleFactor) : 0} bottom ${mon.x} ${mon.y} ${mon.width} ${mon.height}`);
-  setTimeout(() => dockWin && dockWin._fix && dockWin._fix(), 400);
-}
-
-function updateDockVisibility() {
-  if (!dockWin || dockWin.isDestroyed()) return;
-  const show = settings.dockEnabled && mode === 'normal';
-  if (show !== barShown(dockWin)) slog('dock', show ? 'show' : 'hide', JSON.stringify(dockBounds()));
-  if (show && !barShown(dockWin)) { dockWin.setBounds(dockBounds()); setBarShown(dockWin, true); reserveDock(); }
-  if (!show && barShown(dockWin)) {
-    setBarShown(dockWin, false);
-    dockHover = false;
-    dockWin.webContents.send('dock:hover', false);
-    reserveDock();
-  }
-  applyDockGlass();
-}
-
-// Turn the Dock on / off and make Windows' taskbar match.
-function applyDock() {
-  if (settings.dockEnabled) {
-    createDock();
-    if (barShown(dockWin)) { dockWin.setBounds(dockBounds()); reserveDock(); }
-    helperCmd('dock 1');
-    helperCmd(`taskbar ${settings.taskbarMode || 'hidden'}`);
-    if (!Array.isArray(settings.dockPins)) helperCmd('dockpins');   // first time: start with the taskbar's pins
-  } else {
-    if (dockWin && !dockWin.isDestroyed()) { helperCmd(`appbar ${hwndOf(dockWin)} 0`); dockWin.destroy(); }
-    if (dockGlass && !dockGlass.isDestroyed()) dockGlass.destroy();
-    dockBar = null;
-    dockWin = null;
-    if (!settings.menuBar) helperCmd('dock 0');
-    helperCmd('taskbar normal');
-  }
-}
-
-function onDockMessage(msg) {
-  if (msg.t === 'dockapps') {
-    dockApps = Array.isArray(msg.apps) ? msg.apps : [];
-    if (dockWin && !dockWin.isDestroyed()) dockWin.webContents.send('dock:apps', dockApps);
-    if (mbWin && !mbWin.isDestroyed()) mbWin.webContents.send('dock:apps', dockApps);
-  } else if (msg.t === 'dockicon') {
-    const done = dockIconWaits.get(String(msg.id));
-    if (done) { dockIconWaits.delete(String(msg.id)); done(msg.url || null); }
-  } else if (msg.t === 'dockpins') {
-    setSetting('dockPins', Array.isArray(msg.list) ? msg.list : []);
-  }
-}
-
-// Keep the Dock on the main screen (and its space right) when screens change.
-app.whenReady().then(() => {
-  const follow = () => { if (dockWin && !dockWin.isDestroyed()) { dockWin.setBounds(dockBounds()); reserveDock(); sendDockDisplays(); } };
-  screen.on('display-metrics-changed', follow);
-  screen.on('display-added', follow);
-  screen.on('display-removed', follow);
-});
-
-// Click-through except over the Dock (checked like the notch's hover).
-setInterval(() => {
-  if (!barShown(dockWin) || !dockHit) return;
-  const p = screen.getCursorScreenPoint();
-  const b = dockWin.getBounds();
-  // Hidden Dock: the mouse at the very bottom edge of the screen brings it back.
-  if ((settings.dockAutoHide || appFull) && p.y >= b.y + b.height - 2 && p.x >= b.x && p.x < b.x + b.width) dockWin.webContents.send('dock:reveal');
-  const x = p.x - b.x, y = p.y - b.y;
-  const inside = x >= dockHit.x && x <= dockHit.x + dockHit.w && y >= dockHit.y && y <= dockHit.y + dockHit.h;
-  if (inside !== dockHover) {
-    dockHover = inside;
-    dockWin.setIgnoreMouseEvents(!inside, { forward: true });
-    dockWin.webContents.send('dock:hover', inside);
-  }
-}, 40);
-
-ipcMain.on('dock:hit', (_e, r) => { dockHit = r; });
-// Several monitors: the Dock shows a button to move it to another one (and its menu lists them).
-function sendDockDisplays() {
-  if (!dockWin || dockWin.isDestroyed()) return;
-  const cur = dockDisplay();
-  const list = screen.getAllDisplays().map((d, i) => ({
-    id: String(d.id), primary: d.id === screen.getPrimaryDisplay().id,
-    label: d.label || (d.id === screen.getPrimaryDisplay().id ? 'Main monitor' : `Monitor ${i + 1}`),
-  }));
-  dockWin.webContents.send('dock:displays', { list, current: String(cur.id) });
-}
-ipcMain.on('dock:moveTo', (_e, id) => {
-  const d = screen.getAllDisplays().find((x) => String(x.id) === String(id));
-  if (!d) return;
-  setSetting('dockDisplay', d.id === screen.getPrimaryDisplay().id ? '' : String(d.id));
-});
-ipcMain.on('dock:moveNext', () => {
-  const all = screen.getAllDisplays();
-  if (all.length < 2) return;
-  const at = all.findIndex((d) => d.id === dockDisplay().id);
-  const next = all[(at + 1) % all.length];
-  setSetting('dockDisplay', next.id === screen.getPrimaryDisplay().id ? '' : String(next.id));
-});
-
-// Liquid glass: Windows' own frosted blur (acrylic) in a small window placed exactly behind the
-// Dock's bar (the Dock's window itself must stay clear above the bar, for the grown icons).
-let dockGlass = null;
-let dockBar = null;   // the bar's rectangle on screen (DIP), from dock.js; null = hidden
-function applyDockGlass() {
-  const want = settings.dockEnabled && settings.barTheme === 'glass' && barShown(dockWin) && dockBar;
-  if (!want) { if (dockGlass && !dockGlass.isDestroyed() && dockGlass.isVisible()) dockGlass.hide(); return; }
-  if (!dockGlass || dockGlass.isDestroyed()) {
-    dockGlass = new BrowserWindow({
-      ...dockBar, frame: false, resizable: false, movable: false, minimizable: false, maximizable: false,
-      fullscreenable: false, skipTaskbar: true, focusable: false, alwaysOnTop: true, show: false,
-      hasShadow: false, roundedCorners: true, thickFrame: false,   // (Windows rounds its corners: 8 px, like the bar)
-      backgroundMaterial: 'acrylic', backgroundColor: '#00000000',
-    });
-    dockGlass.setIgnoreMouseEvents(true);
-    dockGlass.loadURL('data:text/html,<body style="margin:0;background:transparent"></body>');
-    dockGlass.on('closed', () => { dockGlass = null; });
-  }
-  const b = dockGlass.getBounds();
-  if (b.x !== dockBar.x || b.y !== dockBar.y || b.width !== dockBar.width || b.height !== dockBar.height) dockGlass.setBounds(dockBar);
-  if (!dockGlass.isVisible()) {
-    dockGlass.showInactive();
-    dockGlass.setAlwaysOnTop(true, 'pop-up-menu');
-    dockWin.moveTop();   // the Dock's icons above the glass
-  }
-}
-let dockBarRel = null;   // the bar inside the Dock's window (from dock.js)
-// The glass goes where the bar is on screen: again whenever the Dock's window moves (another monitor).
-function placeDockBar() {
-  if (!dockWin || dockWin.isDestroyed() || !dockBarRel) { dockBar = null; applyDockGlass(); return; }
-  const b = dockWin.getBounds(), r = dockBarRel;
-  dockBar = { x: Math.round(b.x + r.x), y: Math.round(b.y + r.y), width: Math.max(1, Math.round(r.w)), height: Math.max(1, Math.round(r.h)) };
-  applyDockGlass();
-}
-ipcMain.on('dock:bar', (_e, r) => {
-  if (!dockWin || dockWin.isDestroyed()) return;
-  dockBarRel = r || null;
-  placeDockBar();
-});
-ipcMain.handle('dock:icon', (_e, paths) => new Promise((resolve) => {
-  const list = (Array.isArray(paths) ? paths : [paths]).filter(Boolean).map(String);
-  if (!list.length || !helper) return resolve(null);
-  const id = String(++dockIconSeq);
-  dockIconWaits.set(id, resolve);
-  helperCmd(`dockicon ${id} ${list.join('|')}`);
-  setTimeout(() => { if (dockIconWaits.has(id)) { dockIconWaits.delete(id); resolve(null); } }, 8000);
-}));
-
-// Open a pinned / listed app (a new window if it's already open).
-function dockLaunch(item) {
-  const { shell } = require('electron');
-  // Store apps can't be started from their program file: start them by their app ID.
-  if (item.aumid && /\\WindowsApps\\/i.test(item.exe || '') && !item.lnk) { spawn('explorer.exe', [`shell:AppsFolder\\${item.aumid}`], { detached: true, stdio: 'ignore' }).unref(); return; }
-  if (item.lnk && fs.existsSync(item.lnk)) return shell.openPath(item.lnk);
-  if (item.exe && fs.existsSync(item.exe)) return shell.openPath(item.exe);
-  if (item.aumid) spawn('explorer.exe', [`shell:AppsFolder\\${item.aumid}`], { detached: true, stdio: 'ignore' }).unref();
-}
-ipcMain.on('dock:click', (_e, item) => {
-  if (!item) return;
-  if (item.special === 'downloads') return require('electron').shell.openPath(app.getPath('downloads'));
-  if (item.special === 'trash') return spawn('explorer.exe', ['shell:RecycleBinFolder'], { detached: true, stdio: 'ignore' }).unref();
-  if (item.special === 'move') return ipcMain.emit('dock:moveNext');
-  if (item.runKey) helperCmd(`dockact ${item.runKey}`);
-  else dockLaunch(item);
-});
-
-const pinKey = (p) => String(p.aumid || p.exe || p.lnk || '').toLowerCase();
-function savePins(pins) { setSetting('dockPins', pins); }
-
-// The right-click menu is drawn by the Dock itself (its window never takes focus, so a
-// Windows menu can't open there); these are its commands.
-ipcMain.on('dock:launch', (_e, item) => { if (item) dockLaunch(item); });
-ipcMain.on('dock:reveal', (_e, item) => { if (item && (item.lnk || item.exe)) require('electron').shell.showItemInFolder(item.lnk || item.exe); });
-ipcMain.on('dock:quit', (_e, runKey) => { if (runKey) helperCmd(`dockquit ${runKey}`); });
-ipcMain.on('dock:reorder', (_e, keys) => {
-  const pins = Array.isArray(settings.dockPins) ? settings.dockPins : [];
-  const byKey = new Map(pins.map((p) => [pinKey(p), p]));
-  const next = (Array.isArray(keys) ? keys : []).map((k) => byKey.get(k)).filter(Boolean);
-  for (const p of pins) if (!next.includes(p)) next.push(p);
-  savePins(next);
-});
-ipcMain.on('dock:unpin', (_e, key) => {
-  const pins = Array.isArray(settings.dockPins) ? settings.dockPins : [];
-  savePins(pins.filter((p) => pinKey(p) !== key));
-});
-// Files dropped on the Dock: a shortcut (its target and app ID are read, so it matches the app's
-// windows), a program, or a folder / document (opened as it is). Pinned where they were dropped.
-function pinFromPath(p) {
-  const { shell } = require('electron');
-  let st;
-  try { st = fs.statSync(p); } catch { return null; }
-  if (st.isDirectory()) return { name: path.basename(p) || p, lnk: p, exe: '', aumid: '' };
-  const ext = path.extname(p).toLowerCase();
-  let name = path.basename(p, path.extname(p));
-  if (ext === '.lnk') {
-    let exe = '', aumid = '';
-    try { const s = shell.readShortcutLink(p); exe = s.target || ''; aumid = s.appUserModelId || ''; } catch { /* not readable: open the shortcut itself */ }
-    return { name: name.replace(/ - Shortcut$/i, ''), lnk: p, exe, aumid };
-  }
-  if (ext === '.exe') return { name, lnk: '', exe: p, aumid: '' };
-  return { name, lnk: p, exe: '', aumid: '' };   // .url, .appref-ms, documents...
-}
-ipcMain.on('dock:drop', (_e, paths, at) => {
-  const pins = Array.isArray(settings.dockPins) ? [...settings.dockPins] : [];
-  let i = Math.max(0, Math.min(pins.length, Number(at) >= 0 ? Number(at) : pins.length));
-  for (const p of (Array.isArray(paths) ? paths : []).slice(0, 12)) {
-    const pin = pinFromPath(String(p || ''));
-    if (!pin || pins.some((x) => pinKey(x) === pinKey(pin))) continue;
-    pins.splice(i++, 0, pin);
-  }
-  savePins(pins);
-});
-
-ipcMain.on('dock:pin', (_e, item) => {
-  const pins = Array.isArray(settings.dockPins) ? settings.dockPins : [];
-  if (!item || pins.some((p) => pinKey(p) === pinKey(item))) return;
-  const at = Math.max(0, Math.min(pins.length, Number(item.at) >= 0 ? Number(item.at) : pins.length));
-  const next = [...pins];
-  next.splice(at, 0, { name: item.name, lnk: item.lnk || '', exe: item.exe || '', aumid: item.aumid || '' });
-  savePins(next);
-});
-
-/* ------------------------------------------------------------------ menu bar
-   Mac-style bar across the top of the main screen: Start, the app in front, and on the right
-   the background (tray) apps, Wi-Fi, sound, battery and the date / time. The notch sits on top
-   of it in the middle, like a MacBook's. Its space is kept free (windows stop below it); hidden
-   in games / full-screen video. Menus open from it, drawn in its own window. */
-const MB_H = 26;            // the bar
-const MB_WIN_H = 440;       // + room for its menus below
-let mbWin = null;
-let mbTall = false;        // a menu is open: the window reaches down for it (else it's just the bar)
-let mbHit = null;
-let mbHover = false;
-let trayApps = [];
-let wifi = { kind: 'none' };
-
-function mbBounds() {
-  const { bounds } = screen.getPrimaryDisplay();
-  return { x: bounds.x, y: bounds.y, width: bounds.width, height: mbTall ? MB_WIN_H : MB_H };
-}
-function createMenuBar() {
-  if (mbWin && !mbWin.isDestroyed()) return;
-  mbWin = new BrowserWindow({
-    ...mbBounds(),
-    frame: false, transparent: true, resizable: false, movable: false, minimizable: false, maximizable: false,
-    fullscreenable: false, skipTaskbar: true, hasShadow: false, alwaysOnTop: true, show: false, focusable: false,
-    backgroundColor: '#00000000',
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, spellcheck: false },
-  });
-  mbWin.setAlwaysOnTop(true, 'pop-up-menu');
-  mbWin.setIgnoreMouseEvents(true, { forward: true });
-  mbWin._fix = keepPlaced(mbWin, mbBounds);
-  mbWin.loadFile('menubar.html');
-  mbWin.once('ready-to-show', () => { updateMenuBarVisibility(); reserveMenuBar(); });
-  mbWin.webContents.on('did-finish-load', () => {
-    for (const k of ['power', 'vol', 'outputs']) if (lastSys[k]) mbWin.webContents.send('mb:sys', lastSys[k]);
-    mbWin.webContents.send('mb:tray', trayApps);
-    mbWin.webContents.send('mb:wifi', wifi);
-    mbWin.webContents.send('dock:apps', dockApps);
-  });
-  mbWin.on('closed', () => { mbWin = null; mbHit = null; mbHover = false; mbTall = false; });
-  mbWin.webContents.on('render-process-gone', (_e, d) => {
-    slog('menubar page gone', d && d.reason);
-    setTimeout(() => {
-      if (mbWin && !mbWin.isDestroyed()) { helperCmd(`appbar ${hwndOf(mbWin)} 0`); mbWin.destroy(); }   // its space back first
-      mbWin = null;
-      mbTall = false;
-      if (settings.menuBar) applyMenuBar();
-    }, 1000);
-  });
-  // keep the notch above the menu bar
-  if (win && !win.isDestroyed()) { win.setAlwaysOnTop(true, 'screen-saver'); win.moveTop(); }
-}
-function reserveMenuBar() {
-  if (!mbWin || mbWin.isDestroyed()) return;
-  const on = barShown(mbWin) || mbPeekHidden;   // (peeking over a full-screen app keeps its space)
-  helperCmd(`appbar ${hwndOf(mbWin)} ${on ? Math.round(MB_H * screen.getPrimaryDisplay().scaleFactor) : 0} top`);
-  setTimeout(() => mbWin && mbWin._fix && mbWin._fix(), 400);
-}
-function updateMenuBarVisibility() {
-  if (!mbWin || mbWin.isDestroyed()) return;
-  const show = settings.menuBar && mode === 'normal';
-  if (show && appFull) {
-    // An app is full screen: the menu bar peeks in from the top edge (see above). Made while
-    // that's so: show it once, out of sight, so the peeking can bring it in.
-    if (!mbWin.isVisible()) { mbWin.setBounds(mbBounds()); mbWin.showInactive(); setBarShown(mbWin, false); mbPeekHidden = true; reserveMenuBar(); }
-    return;
-  }
-  if (show !== barShown(mbWin)) slog('menubar', show ? 'show' : 'hide');
-  if (show && !barShown(mbWin)) { mbPeekHidden = false; mbWin.setBounds(mbBounds()); setBarShown(mbWin, true); reserveMenuBar(); setTimeout(refreshNotch, 400); }
-  if (!show && (barShown(mbWin) || mbPeekHidden)) { mbPeekHidden = false; setBarShown(mbWin, false); mbHover = false; reserveMenuBar(); }
-}
-function applyMenuBar() {
-  if (settings.menuBar) {
-    createMenuBar();
-    if (barShown(mbWin)) { mbWin.setBounds(mbBounds()); reserveMenuBar(); }
-    helperCmd('dock 1');   // the app in front comes from the Dock's open-apps feed
-    helperCmd(`trayapps ${settings.menuBarTray ? 1 : 0}`);
-    pollWifi();
-  } else {
-    if (mbWin && !mbWin.isDestroyed()) { helperCmd(`appbar ${hwndOf(mbWin)} 0`); mbWin.destroy(); }
-    mbWin = null;
-    helperCmd('trayapps 0');
-    if (!settings.dockEnabled) helperCmd('dock 0');
-  }
-}
-
-// Wi-Fi name and signal (from Windows' netsh), or a cable connection.
-function pollWifi() {
-  if (!settings.menuBar) return;
-  require('child_process').execFile('netsh', ['wlan', 'show', 'interfaces'], { windowsHide: true, timeout: 4000 }, (err, out) => {
-    let next;
-    const state = /^\s*State\s*:\s*(.+)$/mi.exec(out || '');
-    const ssid = /^\s*SSID\s*:\s*(.+)$/mi.exec(out || '');
-    const signal = /^\s*Signal\s*:\s*(\d+)%/mi.exec(out || '');
-    if (!err && state && /^connected/i.test(state[1].trim())) next = { kind: 'wifi', ssid: ssid ? ssid[1].trim() : '', signal: signal ? Number(signal[1]) : 100 };
-    else {
-      const { net } = require('electron');
-      next = net.isOnline() ? { kind: 'cable' } : { kind: 'none', wifiOff: !!(state && /disconnected/i.test(state[1])) };
-    }
-    if (JSON.stringify(next) !== JSON.stringify(wifi)) {
-      wifi = next;
-      if (mbWin && !mbWin.isDestroyed()) mbWin.webContents.send('mb:wifi', wifi);
-    }
-  });
-}
-setInterval(pollWifi, 10000);
-
-app.whenReady().then(() => {
-  const follow = () => { if (mbWin && !mbWin.isDestroyed()) { mbWin.setBounds(mbBounds()); reserveMenuBar(); } };
-  screen.on('display-metrics-changed', follow);
-  screen.on('display-added', follow);
-  screen.on('display-removed', follow);
-});
-
-// Click-through except over the bar and an open menu.
-setInterval(() => {
-  if (!barShown(mbWin) || !mbHit) return;
-  const p = screen.getCursorScreenPoint();
-  const b = mbWin.getBounds();
-  const x = p.x - b.x, y = p.y - b.y;
-  let inside = mbHit.some((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
-  // The notch sits on the menu bar: over the notch, the mouse belongs to the notch.
-  if (inside && hitRect && win && !win.isDestroyed() && win.isVisible()) {
-    const nb = win.getBounds();
-    if (inRect(hitRect, p.x - nb.x, p.y - nb.y)) inside = false;
-  }
-  if (inside !== mbHover) {
-    mbHover = inside;
-    mbWin.setIgnoreMouseEvents(!inside, { forward: true });
-    mbWin.webContents.send('mb:hover', inside);
-  }
-}, 40);
-
-ipcMain.on('mb:hit', (_e, rects) => { mbHit = Array.isArray(rects) ? rects : null; });
-// A menu opens / closes: the window grows down for it, then back to just the bar (so it doesn't lie over the notch).
-ipcMain.on('mb:tall', (_e, tall) => {
-  if (!!tall === mbTall || !mbWin || mbWin.isDestroyed()) return;
-  mbTall = !!tall;
-  mbWin.setBounds(mbBounds());
-  if (!mbTall) setTimeout(refreshNotchIfStale, 200);
-});
+// A Windows settings page (from the Controls tab).
 ipcMain.on('mb:do', (_e, what, arg) => {
-  const { shell } = require('electron');
-  switch (what) {
-    case 'start': helperCmd('startmenu'); break;
-    case 'quick': helperCmd('winkey a'); break;                 // Wi-Fi, sound, battery saver...
-    case 'notifs': helperCmd('winkey n'); break;                // notifications + calendar
-    case 'vol': helperCmd(`vol ${Math.max(0, Math.min(100, Math.round(Number(arg) || 0)))}`); break;
-    case 'mute': helperCmd('mute'); break;
-    case 'output': if (arg) helperCmd(`output ${String(arg).replace(/[\r\n]/g, '')}`); break;   // make this sound output the default
-    case 'trayopen': if (arg) helperCmd(`trayopen ${arg}`); break;
-    case 'trayquit': if (arg) helperCmd(`trayquit ${arg}`); break;
-    case 'tray': helperCmd('tbpeek 12'); break;                 // the real Windows tray, for a moment
-    case 'settings': openSettings(arg || 'dock'); break;
-    case 'uri': if (/^ms-settings:[\w-]*$/.test(String(arg))) shell.openExternal(String(arg)); break;
-  }
+  if (what === 'uri' && /^ms-settings:[\w-]*$/.test(String(arg))) require('electron').shell.openExternal(String(arg));
 });
 
 /* ------------------------------------------------------------------ system helper */
@@ -1298,12 +769,11 @@ function syncHelper() {
   helperCmd(`notif ${settings.notifEnabled ? 1 : 0}`);
   // Windows "Do not disturb" keeps its banners away; notifications still reach Isle.
   helperCmd(`windnd ${settings.hideWindowsNotifs && settings.notifEnabled ? 1 : 0}`);
-  // Dock: open-apps feed, Windows' taskbar auto-hide, the Dock's screen space (also after a helper restart).
-  helperCmd(`dock ${settings.dockEnabled || settings.menuBar ? 1 : 0}`);
-  helperCmd(`taskbar ${settings.dockEnabled ? (settings.taskbarMode || 'hidden') : 'normal'}`);
-  if (settings.dockEnabled) reserveDock();
-  helperCmd(`trayapps ${settings.menuBar && settings.menuBarTray ? 1 : 0}`);
-  if (settings.menuBar) reserveMenuBar();
+  // Isle has no taskbar any more: Windows' own one stays as it is (and comes back if an older
+  // version had hidden it).
+  helperCmd('dock 0');
+  helperCmd('trayapps 0');
+  helperCmd('taskbar normal');
   syncFps();
 }
 
@@ -1346,14 +816,9 @@ function onHelperMessage(msg) {
     sendFpsAccess();
     return;
   }
-  if (typeof msg.t === 'string' && msg.t.startsWith('dock')) { onDockMessage(msg); return; }
-  if (msg.t === 'trayapps') {
-    trayApps = Array.isArray(msg.apps) ? msg.apps : [];
-    if (mbWin && !mbWin.isDestroyed()) mbWin.webContents.send('mb:tray', trayApps);
-    return;
-  }
+  if (typeof msg.t === 'string' && (msg.t.startsWith('dock') || msg.t === 'trayapps')) return;
   if (msg.t === 'shellrestart') {
-    // Explorer (re)started and forgot the bars' screen space and the hidden taskbar: set them again.
+    // Explorer (re)started: tell the helper again what's on, and redraw the notch.
     slog('explorer started');
     syncHelper();
     setTimeout(refreshAll, 1500);
@@ -1406,7 +871,6 @@ function onHelperMessage(msg) {
   if (msg.t === 'bright') lastSys.bright = msg;
   if (msg.t === 'vol') lastSys.vol = msg;
   if (msg.t === 'outputs') lastSys.outputs = msg;   // the sound outputs, for picking one
-  if ((msg.t === 'power' || msg.t === 'vol' || msg.t === 'outputs') && mbWin && !mbWin.isDestroyed()) mbWin.webContents.send('mb:sys', msg);
   if (msg.t === 'monitors') lastSys.monitors = { ...msg, show: false }; // replayed without popping the HUD
   if (msg.t === 'mics') lastSys.mics = { ...msg, replay: true };
   if (win && !win.isDestroyed()) win.webContents.send('sys', msg);
@@ -2186,8 +1650,6 @@ ipcMain.on('action', (_e, a) => {
   if (a === 'reload' && win) win.reload();
   if (a === 'quit') app.quit();
   if (a === 'eye-break') startEyeBreak();
-  if (a === 'dock-import') helperCmd('dockpins');   // pinned apps = the taskbar's again
-  if (a === 'dock-move-next') ipcMain.emit('dock:moveNext');
   if (a === 'welcome' && win && !win.isDestroyed()) win.webContents.send('welcome');
 });
 ipcMain.on('eyes:done', () => endEyeBreak());
@@ -2298,20 +1760,14 @@ app.whenReady().then(() => {
   createIsland();
   updateTray();
   startHelper();
-  if (settings.dockEnabled) applyDock();
-  if (settings.menuBar) applyMenuBar();
   // Right after Windows starts, the screen keeps settling (resolution, scaling, Explorer starting)
-  // and the bars can go invisible meanwhile: check they're there and refresh them a few times.
+  // and the notch can go invisible meanwhile: refresh it a few times.
   if (startedAtLogin) {
     for (const s of [4, 10, 20, 40, 75]) {
       setTimeout(() => {
-        if (settings.dockEnabled && (!dockWin || dockWin.isDestroyed())) applyDock();
-        if (settings.menuBar && (!mbWin || mbWin.isDestroyed())) applyMenuBar();
         updateVisibility();
         refreshAll();
-        if (settings.dockEnabled) reserveDock();
-        if (settings.menuBar) reserveMenuBar();
-        slog(`check ${s}s: mode=${mode} dock=${barShown(dockWin)} menubar=${barShown(mbWin)} notch=${!!win && !win.isDestroyed() && win.isVisible()}`);
+        slog(`check ${s}s: mode=${mode} notch=${!!win && !win.isDestroyed() && win.isVisible()}`);
       }, s * 1000);
     }
   }
@@ -2341,8 +1797,8 @@ app.on('before-quit', (e) => {
     quitReady = true;
     helperCmd('windnd 0');
     helperCmd('osd 0');           // Windows' own volume / brightness bar back to normal
-    helperCmd('appbar 0');        // the Dock's screen space back
-    helperCmd('taskbar 0');       // Windows' taskbar back as it was
+    helperCmd('appbar 0');        // (an older version's taskbar space back, if any)
+    helperCmd('taskbar 0');       // Windows' taskbar as it was
     helper.stdin.end();           // the helper also restores and exits when stdin closes
     const h = helper;
     const done = () => app.quit();

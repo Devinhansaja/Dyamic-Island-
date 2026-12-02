@@ -4,7 +4,7 @@ const all = (sel) => [...document.querySelectorAll(sel)];
 
 let S = {};
 const TITLES = {
-  general: 'General', dock: 'Dock & menu bar', media: 'Media', huds: 'HUDs', gaming: 'Gaming', widgets: 'Widgets',
+  general: 'General', media: 'Media', huds: 'HUDs', gaming: 'Gaming', widgets: 'Widgets',
   battery: 'Alerts', clipboard: 'Clipboard & Downloads', about: 'About',
 };
 
