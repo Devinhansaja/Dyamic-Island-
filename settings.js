@@ -117,6 +117,11 @@ showDlDir();
 
 api.onSettings((s) => { S = s; render(); showDlDir(); });
 
+// The mute key in use (another app may hold the first choice).
+function showMicKey(k) { $('micKeyNow').textContent = k ? `Now: ${k}.` : S.micKey ? 'Both keys are taken by other apps.' : ''; }
+api.onMicKey(showMicKey);
+api.micKey().then(showMicKey);
+
 // Permission to read FPS: where it stands + one button (Allow / Remove).
 function renderFpsAccess(a) {
   const b = $('fpsBtn');

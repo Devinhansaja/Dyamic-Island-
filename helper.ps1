@@ -489,6 +489,19 @@ namespace IsleNative {
     }
   }
 
+  // ---- Power mode (Settings > System > Power): best power efficiency, balanced, best performance.
+  public static class PowerMode {
+    [DllImport("powrprof.dll")] static extern uint PowerGetEffectiveOverlayScheme(out Guid g);
+    [DllImport("powrprof.dll")] static extern uint PowerSetActiveOverlayScheme(Guid g);
+    static readonly Guid Saver = new Guid("961cc777-2547-4f9d-8174-7d86181b8a7a"), Best = new Guid("ded574b5-45a0-4f42-8737-46345c09c238");
+    public static string Get() {
+      try { Guid g; if (PowerGetEffectiveOverlayScheme(out g) != 0) return ""; return g == Saver ? "saver" : g == Best ? "best" : g == Guid.Empty ? "balanced" : ""; } catch { return ""; }
+    }
+    public static bool Set(string mode) {
+      try { return PowerSetActiveOverlayScheme(mode == "saver" ? Saver : mode == "best" ? Best : Guid.Empty) == 0; } catch { return false; }
+    }
+  }
+
   // ---- Sound outputs (speakers, headphones, HDMI / monitor speakers, Bluetooth...): the list, and
   // making one the default (what Windows' own sound flyout does, through IPolicyConfig).
   [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -924,6 +937,33 @@ namespace IsleNative {
 
     public static int MicMuted() { try { bool m; Marshal.ThrowExceptionForHR(MicVol().GetMute(out m)); return m ? 1 : 0; } catch { return -1; } }
     public static void SetMicMute(bool on) { try { MicVol().SetMute(on, Guid.Empty); } catch { } }
+
+    // Every microphone at once (the mute key): muted in Windows itself, so in every app.
+    static System.Collections.Generic.List<IAudioEndpointVolume> AllMics() {
+      var list = new System.Collections.Generic.List<IAudioEndpointVolume>();
+      try {
+        var en = (IMMDeviceEnumeratorFull)(new MMDeviceEnumeratorComObject());
+        IMMDeviceCollection col;
+        if (en.EnumAudioEndpoints(1 /* capture */, 1 /* active */, out col) != 0) return list;
+        uint n; col.GetCount(out n);
+        var iid = typeof(IAudioEndpointVolume).GUID;
+        for (uint i = 0; i < n; i++) {
+          IMMDeviceAny d; object o;
+          if (col.Item(i, out d) != 0 || d.Activate(ref iid, 23, IntPtr.Zero, out o) != 0) continue;
+          var v = o as IAudioEndpointVolume;
+          if (v != null) list.Add(v);
+        }
+      } catch { }
+      return list;
+    }
+    // 1: every microphone is muted, 0: one or more aren't, -1: there's no microphone.
+    public static int AllMicsMuted() {
+      var mics = AllMics();
+      if (mics.Count == 0) return -1;
+      foreach (var v in mics) { bool m; if (v.GetMute(out m) != 0 || !m) return 0; }
+      return 1;
+    }
+    public static void SetAllMics(bool mute) { foreach (var v in AllMics()) { try { v.SetMute(mute, Guid.Empty); } catch { } } }
 
     // Find a button in the app's windows whose name matches and press it.
     // Runs on its own thread (UI trees can be slow) and reports {"t":"callbtn",...}.
@@ -2293,6 +2333,12 @@ function Invoke-Cmd([string]$line) {
             if ($m -ge 0) { [IsleNative.Calls]::SetMicMute($m -eq 0) }
             $script:forceCall = $true
         }
+        # micall: the mute key: every microphone off, or (all already off) back on
+        'micall' {
+            $m = [IsleNative.Calls]::AllMicsMuted()
+            if ($m -ge 0) { [IsleNative.Calls]::SetAllMics($m -eq 0) }
+            $script:lastMics = ''; $script:due['mics'] = 0; $script:forceCall = $true
+        }
         'focusapp' { [IsleNative.Calls]::FocusApp($a.Trim()) }
         'callbtn' {
             # callbtn <proc1|proc2> <answer|decline|end>
@@ -2323,6 +2369,15 @@ function Invoke-Cmd([string]$line) {
             if ($script:fpsPid) { $script:fpsOk = [IsleNative.Fps]::Start() -eq 'ok'; [IsleNative.Fps]::Target($script:fpsPid) } else { [IsleNative.Fps]::Stop() }
         }
         'fpsstate' { Send-FpsState }
+        # ---- the Controls tab: controls (state) | radio wifi|bt on|off | powermode saver|balanced|best
+        'controls'  { Send-Controls }
+        'radio' {
+            $f = $a.Trim().Split(' ')
+            $kind = if ($f[0] -eq 'wifi') { 'WiFi' } else { 'Bluetooth' }
+            foreach ($r in @(Get-Radios)) { if ([string]$r.Kind -eq $kind) { $null = Wait-WinRt ($r.SetStateAsync($(if ($f[1] -eq 'on') { 'On' } else { 'Off' }))) ([Windows.Devices.Radios.RadioAccessStatus]) } }
+            Send-Controls
+        }
+        'powermode' { $null = [IsleNative.PowerMode]::Set($a.Trim()); Send-Controls }
     }
     if ($isMedia) { $script:forceMedia = $true }
 }
@@ -2549,6 +2604,7 @@ $script:lastTrayWnd = -1     # Explorer's taskbar window (-1: not looked yet)
 $script:lastOutputs = ''     # the sound outputs list last sent
 $script:fpsPid = 0           # the game whose FPS is read
 $script:fpsOk = $false
+$script:lastMics = ''         # the microphones' mute state last sent
 $script:trayOn = $false
 $script:lastTray = ''
 function Set-TaskbarMode([string]$mode) {
@@ -2724,6 +2780,25 @@ try {
     Start-Process -FilePath $guardExe -ArgumentList $PID -WindowStyle Hidden
 } catch {}
 
+# Wi-Fi and Bluetooth radios (Windows' own switches for them) and the power mode, for the Controls tab.
+$script:radioAccess = ''
+function Get-Radios {
+    try {
+        $null = [Windows.Devices.Radios.Radio, Windows.System.Devices, ContentType = WindowsRuntime]
+        if (-not $script:radioAccess) { $script:radioAccess = [string](Wait-WinRt ([Windows.Devices.Radios.Radio]::RequestAccessAsync()) ([Windows.Devices.Radios.RadioAccessStatus])) }
+        Wait-WinRt ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]])
+    } catch { @() }
+}
+function Send-Controls {
+    $wifi = ''; $bt = ''
+    foreach ($r in @(Get-Radios)) {
+        $on = if ([string]$r.State -eq 'On') { 'on' } else { 'off' }
+        if ([string]$r.Kind -eq 'WiFi' -and -not $wifi) { $wifi = $on }
+        if ([string]$r.Kind -eq 'Bluetooth' -and -not $bt) { $bt = $on }
+    }
+    Send-Msg ([ordered]@{ t = 'controls'; wifi = $wifi; bt = $bt; power = [IsleNative.PowerMode]::Get(); access = $script:radioAccess })
+}
+
 # May this account read frame rates? now: this sign-in can; account: it's in Windows'
 # "Performance Log Users" group (which a sign-in only picks up when it starts).
 function Send-FpsState {
@@ -2816,6 +2891,12 @@ while ($true) {
     if (Test-Due 'power' 1000) {
         $pj = [IsleNative.Power]::Json()
         if ($pj -and $pj -ne $script:lastPower) { [IsleNative.Out]::Line($pj); $script:lastPower = $pj }
+    }
+
+    # Are all microphones muted (by the mute key, or in Windows)? Sent when it changes.
+    if (Test-Due 'mics' 1000) {
+        $mk = [string][IsleNative.Calls]::AllMicsMuted()
+        if ($mk -ne $script:lastMics) { $script:lastMics = $mk; Send-Msg ([ordered]@{ t = 'mics'; muted = ($mk -eq '1'); none = ($mk -eq '-1') }) }
     }
 
     # Calls: a calling app (WhatsApp, Discord, Teams, ...) with the microphone open = on a call.

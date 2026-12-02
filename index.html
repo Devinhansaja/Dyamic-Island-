@@ -23,7 +23,7 @@
     <div class="glass-sheen"></div>
 
     <!-- Privacy indicators inside the notch: orange = microphone in use, green = camera in use -->
-    <div class="priv" id="priv"><i class="mic"></i><i class="cam"></i></div>
+    <div class="priv" id="priv"><b class="micoff" title="Microphones muted"><svg><use href="#i-mic-off"/></svg></b><i class="mic"></i><i class="cam"></i></div>
 
     <!-- Live activity (music playing / focus timer running) -->
     <section class="view v-live">
@@ -70,6 +70,17 @@
       </div>
       <button class="r-btn decline" id="rDecline" title="Decline"><svg><use href="#i-phone-down"/></svg></button>
       <button class="r-btn answer" id="rAnswer" title="Answer"><svg><use href="#i-phone"/></svg></button>
+    </section>
+
+    <!-- A reminder that's due: Snooze and Done -->
+    <section class="view v-rem">
+      <div class="rm-icon"><svg><use href="#i-alarm"/></svg></div>
+      <div class="r-text">
+        <div class="r-name" id="remText"></div>
+        <div class="r-sub" id="remSub"></div>
+      </div>
+      <button class="rm-btn" id="remSnooze" title="Again in 10 minutes">Snooze</button>
+      <button class="rm-btn done" id="remDone">Done</button>
     </section>
 
     <!-- On a call -->
@@ -152,8 +163,11 @@
         <nav class="tabs">
           <button class="tab" data-tab="home" title="Home"><svg><use href="#i-home"/></svg></button>
           <button class="tab" data-tab="widgets" title="Widgets"><svg><use href="#i-grid"/></svg></button>
+          <button class="tab" data-tab="controls" title="Controls"><svg><use href="#i-sliders"/></svg></button>
+          <button class="tab" data-tab="reminders" title="Reminders"><svg><use href="#i-alarm"/></svg></button>
           <button class="tab" data-tab="downloads" title="Download videos"><svg><use href="#i-download"/></svg><span class="tab-badge dl" id="dlBadge"></span></button>
           <button class="tab" data-tab="notifs" title="Notifications"><svg><use href="#i-bell"/></svg><span class="tab-badge" id="notifBadge"></span></button>
+          <button class="tab" data-tab="shelf" title="Shelf: drop files here, drag them out later"><svg><use href="#i-tray"/></svg><span class="tab-badge dl" id="shelfBadge"></span></button>
           <button class="tab" data-tab="clips" title="Clipboard"><svg><use href="#i-clip"/></svg></button>
           <span class="tab-sep"></span>
           <button class="tab gear" id="gear" title="Settings"><svg><use href="#i-gear"/></svg></button>
@@ -190,6 +204,8 @@
                 <div class="scrub" id="scrub"><div class="s-track"><div class="s-fill" id="sFill"></div></div></div>
                 <span class="time" id="mRem">-0:00</span>
               </div>
+              <!-- lyrics: the line being sung, and the next -->
+              <div class="mp-lyric" id="mLyric"><b id="lyCur"></b><span id="lyNext"></span></div>
             </div>
             <div class="mp-empty">
               <svg><use href="#i-note"/></svg>
@@ -271,6 +287,85 @@
           </div>
         </div>
 
+        <!-- Controls: sliders, switches and the power mode -->
+        <div class="page p-ctl" data-page="controls">
+          <div class="ctl-sliders">
+            <div class="ctl-row" title="Volume"><button class="ic" id="cVolIc" title="Mute"></button><div class="ctl-track" id="cVolTrack"><b id="cVolFill"></b></div><em id="cVolPct">–</em></div>
+            <div id="cBright"></div>
+          </div>
+          <div class="ctl-power" id="cPower">
+            <button data-mode="saver" title="Best power efficiency"><svg><use href="#i-leaf"/></svg>Efficiency</button>
+            <button data-mode="balanced" title="Balanced"><svg><use href="#i-balance"/></svg>Balanced</button>
+            <button data-mode="best" title="Best performance"><svg><use href="#i-gauge"/></svg>Performance</button>
+          </div>
+          <div class="ctl-tiles">
+            <button class="ctl-tile" id="cWifi"><i class="ti"><svg><use href="#i-wifi"/></svg></i><b>Wi-Fi</b><span>–</span></button>
+            <button class="ctl-tile" id="cBt"><i class="ti"><svg><use href="#i-bt"/></svg></i><b>Bluetooth</b><span>–</span></button>
+            <button class="ctl-tile" id="cNight"><i class="ti"><svg><use href="#i-moon"/></svg></i><b>Night light</b><span>Settings</span></button>
+            <button class="ctl-tile" id="cDnd"><i class="ti"><svg><use href="#i-bell"/></svg></i><b>Do not disturb</b><span>Off</span></button>
+            <button class="ctl-tile red" id="cMic"><i class="ti"><svg><use href="#i-mic"/></svg></i><b>Microphone</b><span>On</span></button>
+            <button class="ctl-tile" id="cOut"><i class="ti"><svg><use href="#i-spk"/></svg></i><b>Sound output</b><span>–</span></button>
+          </div>
+        </div>
+
+        <!-- Reminders: add one, and the ones to come -->
+        <div class="page p-rem" data-page="reminders">
+          <form class="rem-add" id="remForm" autocomplete="off">
+            <div class="dl-bar">
+              <svg class="dl-bar-icon"><use href="#i-alarm"/></svg>
+              <input id="remInput" placeholder="Remind me to…" maxlength="120" spellcheck="false">
+              <button type="submit" class="dl-go" id="remGo">Add</button>
+            </div>
+            <div class="rem-when">
+              <div class="chips" id="remChips">
+                <button type="button" class="chip on" data-min="10">10 min</button>
+                <button type="button" class="chip" data-min="30">30 min</button>
+                <button type="button" class="chip" data-min="60">1 hour</button>
+                <button type="button" class="chip" data-hm="20:00">8 PM</button>
+                <button type="button" class="chip" data-hm="09:00">9 AM</button>
+              </div>
+              <input type="time" id="remTime" title="At a time">
+              <select id="remRepeat" title="Repeat">
+                <option value="">Once</option>
+                <option value="daily">Every day</option>
+                <option value="weekdays">Weekdays</option>
+                <option value="weekly">Every week</option>
+              </select>
+            </div>
+          </form>
+          <div class="rem-list" id="remList"></div>
+          <div class="empty-state small rem-empty">
+            <svg><use href="#i-alarm"/></svg>
+            <div><b>No reminders</b><span>Type one above and pick when. It comes up here at the top, even over games.</span></div>
+          </div>
+        </div>
+
+        <!-- Shelf: files dropped on the notch, to drag out later or send to a phone -->
+        <div class="page p-shelf" data-page="shelf">
+          <div class="shelf-list" id="shelfList"></div>
+          <div class="empty-state small shelf-empty">
+            <svg><use href="#i-tray"/></svg>
+            <div><b>Drop files here</b><span>Drag files or folders onto the notch. Drag them out into any app later, or send them to your phone.</span></div>
+          </div>
+          <div class="shelf-bar">
+            <span id="shelfCount"></span>
+            <div>
+              <button class="ghost text" id="shelfPhoneBtn">Send to phone</button>
+              <button class="ghost text" id="shelfClear">Clear</button>
+            </div>
+          </div>
+          <div class="shelf-qr" id="shelfQr">
+            <div class="qr" id="qrBox"></div>
+            <div class="qr-text">
+              <b>Scan with your phone's camera</b>
+              <span>The phone must be on the same Wi-Fi as this PC. It works while this is open (10 minutes at most).</span>
+              <span class="qr-url" id="qrUrl"></span>
+              <button class="ghost text" id="qrDone">Done</button>
+            </div>
+          </div>
+          <div class="shelf-drop">Drop to add to the shelf</div>
+        </div>
+
         <!-- Video downloads -->
         <div class="page p-dl" data-page="downloads">
           <form class="dl-bar" id="dlForm" autocomplete="off">
@@ -347,6 +442,14 @@
 <!-- Icon sprite -->
 <svg width="0" height="0" style="position:absolute">
   <defs>
+    <symbol id="i-tray" viewBox="0 0 24 24"><path d="M3.5 13.5 6 6.5h12l2.5 7v4.5a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18zM3.5 13.5H8l1.5 2.5h5l1.5-2.5h4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+    <symbol id="i-alarm" viewBox="0 0 24 24"><circle cx="12" cy="13.5" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 10v3.6l2.4 1.6M4.5 5.2 7 3.2M19.5 5.2 17 3.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h8M17 7h3M4 17h3M12 17h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="14.5" cy="7" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="9.5" cy="17" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+    <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2.8 9.6a13.6 13.6 0 0 1 18.4 0M6 12.9a9 9 0 0 1 12 0M9.2 16.1a4.5 4.5 0 0 1 5.6 0" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="19.4" r="1.7"/></symbol>
+    <symbol id="i-bt" viewBox="0 0 24 24"><path d="M7 7.5l10 9-5 4.5V3l5 4.5-10 9" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-leaf" viewBox="0 0 24 24"><path d="M5.5 18.5C5 10 10 5.5 19 5c.5 9-4 14-12.5 13.5zM5.5 18.5l7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-balance" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 4a8 8 0 0 1 0 16z"/></symbol>
+    <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4.4 17.5a8.5 8.5 0 1 1 15.2 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M12 15.5l4.2-5.2" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="15.6" r="1.8"/></symbol>
     <symbol id="i-phone" viewBox="0 0 24 24"><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1z"/></symbol>
     <symbol id="i-phone-down" viewBox="0 0 24 24"><path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .4-.23.74-.56.9a11.5 11.5 0 0 0-2.66 1.85.99.99 0 0 1-1.4-.01L.29 13.08a1 1 0 0 1 0-1.41C3.34 8.78 7.46 7 12 7s8.66 1.78 11.71 4.67a1 1 0 0 1 0 1.41l-2.48 2.48a1 1 0 0 1-1.4.01 11.3 11.3 0 0 0-2.67-1.85 1 1 0 0 1-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z"/></symbol>
     <symbol id="i-mic-off" viewBox="0 0 24 24"><path d="M19 11h-1.7c0 .74-.16 1.43-.43 2.05l1.23 1.23A6.9 6.9 0 0 0 19 11zM15 11.16V5a3 3 0 0 0-5.98-.3zM4.27 3 3 4.27l6 6V11a3 3 0 0 0 4.55 2.56l1.66 1.66A5.3 5.3 0 0 1 12 16.3 5.2 5.2 0 0 1 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28a6.9 6.9 0 0 0 2.54-.9L19.73 21 21 19.73z"/></symbol>

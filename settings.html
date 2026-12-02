@@ -72,6 +72,13 @@
       <h2>Notch</h2>
       <div class="group">
         <div class="row">
+          <div class="label">Shape<small>A notch hanging from the top edge, or an island floating just under it</small></div>
+          <div class="seg" data-key="notchShape">
+            <button data-value="notch">Notch</button>
+            <button data-value="island">Island</button>
+          </div>
+        </div>
+        <div class="row">
           <div class="label">When idle<small>How the notch looks when nothing is happening</small></div>
           <div class="seg" data-key="idleStyle">
             <button data-value="thin">Thin</button>
@@ -119,6 +126,14 @@
         </div>
       </div>
 
+      <h2>Microphone</h2>
+      <div class="group">
+        <div class="row">
+          <div class="label">Mute key<small>Mutes every microphone, in every app at once; press again to turn them back on. The notch shows a red mic while they're off. Ctrl+Alt+M, or Ctrl+Alt+Shift+M when another app already uses that. <span id="micKeyNow"></span></small></div>
+          <input type="checkbox" class="switch" data-key="micKey">
+        </div>
+      </div>
+
       <h2>App</h2>
       <div class="group">
         <div class="row">
@@ -142,6 +157,14 @@
 
     <!-- Media -->
     <section data-sec="media">
+      <h2>Lyrics</h2>
+      <div class="group">
+        <div class="row">
+          <div class="label">Lyrics that follow the song<small>In the music card of the open notch. The song's name and artist are looked up at lrclib.net, a free lyrics database; nothing else is sent.</small></div>
+          <input type="checkbox" class="switch" data-key="lyrics">
+        </div>
+      </div>
+
       <h2>Live activity</h2>
       <div class="group">
         <div class="row">
@@ -353,6 +376,14 @@
         </div>
       </div>
       <p class="note">With location on, your position is rounded to about 1 km before it's used: Open-Meteo gets it for the forecast and BigDataCloud turns it into a place name. With location off, only the city you type is sent. Weather updates every 20 minutes.</p>
+
+      <h2>Reminders</h2>
+      <div class="group">
+        <div class="row">
+          <div class="label">Chime<small>A soft sound when a reminder comes up. Add reminders in the notch's Reminders tab.</small></div>
+          <input type="checkbox" class="switch" data-key="reminderSound">
+        </div>
+      </div>
 
       <h2>Focus timer</h2>
       <div class="group">

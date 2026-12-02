@@ -108,6 +108,7 @@ api.onHover((h) => {
   } else {
     T.leave = setTimeout(() => {
       if (document.activeElement && document.activeElement.id === 'dlUrl') return; // typing a link
+      if (qrOpen) return;   // the phone code stays until Done
       if (ui.state === 'expanded' || ui.state === 'timer') setState(restingState());
     }, 260);
   }
@@ -172,6 +173,13 @@ function setTab(t) {
   notch.classList.toggle('tab-clips', t === 'clips');
   notch.classList.toggle('tab-notifs', t === 'notifs');
   notch.classList.toggle('tab-downloads', t === 'downloads');
+  notch.classList.toggle('tab-controls', t === 'controls');
+  notch.classList.toggle('tab-reminders', t === 'reminders');
+  notch.classList.toggle('tab-shelf', t === 'shelf');
+  if (t !== 'shelf') closeQr();
+  if (t === 'reminders') renderReminders();
+  renderLyric(true);
+  if (t === 'controls') { api.cmd('controls'); renderControls(); }
   if (t === 'notifs') { notifUnread = 0; renderBadge(); }
   if (t === 'home' && ui.state === 'expanded') api.refreshDevices();
   document.querySelectorAll('.tab[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === t));
@@ -344,7 +352,7 @@ panel.addEventListener('wheel', (e) => {
 
 function showToast({ kind = null, icon: ic, iconColor = '', iconBg = '', artKey = null, logo = null, avatar = null, image = null, app = '', title, sub = '', right = '', rightClass = '', ms = 3200 }) {
   if (ui.state === 'expanded' || ui.hold) return false;
-  if (ui.mode === 'game' && kind !== 'battery') return false; // don't interrupt games
+  if (ui.mode === 'game' && kind !== 'battery' && kind !== 'mic') return false; // don't interrupt games
   ui.toastKind = kind;
   ui.toastArtKey = artKey;
   notch.classList.toggle('toast-notif', kind === 'notif');
@@ -542,7 +550,7 @@ function renderProgress() {
   $('mRem').textContent = '-' + fmt(dur - p);
 }
 
-function renderVolume() { /* volume lives in the HUD and on scroll */ }
+function renderVolume() { if (ui.tab === 'controls') renderControls(); }   // (also in the HUD and on scroll)
 
 // Song name in the small notch. If it doesn't fit, it scrolls from right to left
 // (two copies side by side, so the loop is seamless), at a steady reading speed.
@@ -1265,12 +1273,31 @@ $('qSilent').addEventListener('click', () => {
   renderQuick();
 });
 
+// Every microphone muted with the mute key (or in Windows): a mark in the notch; a pop-up when it changes.
+let micsOff = false;
+let micKeyName = '';
+api.micKey().then((k) => { micKeyName = k || ''; });
+api.onMicKey((k) => { micKeyName = k || ''; });
+let micsKnown = false;
+function onMics(d) {
+  const was = micsOff;
+  micsOff = !!d.muted && !d.none;
+  notch.classList.toggle('mics-off', micsOff);
+  renderPrivacy();
+  if (micsKnown && !d.replay && !d.none && was !== micsOff) {
+    showToast({ kind: 'mic', icon: icon(micsOff ? 'i-mic-off' : 'i-mic'), iconColor: micsOff ? '#ff453a' : '#30d158',
+      iconBg: micsOff ? 'rgba(255,69,58,.16)' : 'rgba(48,209,88,.16)', title: micsOff ? 'Microphone off' : 'Microphone on',
+      sub: 'Every app' + (micKeyName ? ' · ' + micKeyName : ''), ms: 1800 });
+  }
+  micsKnown = true;
+}
+
 function renderPrivacy() {
   const mic = privacy.mic || [];
   const cam = privacy.cam || [];
   notch.classList.toggle('mic-on', mic.length > 0);
   notch.classList.toggle('cam-on', cam.length > 0);
-  notch.classList.toggle('priv-on', mic.length + cam.length > 0);
+  notch.classList.toggle('priv-on', mic.length + cam.length > 0 || micsOff);
   const parts = [];
   if (cam.length) parts.push(`<span class="c">${icon('i-cam')}</span><span class="c"></span>`);
   if (mic.length) parts.push(`<span class="m">${icon('i-mic')}</span><span class="m"></span>`);
@@ -1286,10 +1313,295 @@ function renderPrivacy() {
   requestAnimationFrame(reportRect);
 }
 
+/* ================================================================ file shelf */
+
+let shelfItems = [];
+let qrOpen = false;
+const fileSize = (n) => (n < 1024 ? n + ' B' : n < 1048576 ? Math.round(n / 1024) + ' KB' : n < 1073741824 ? (n / 1048576).toFixed(1) + ' MB' : (n / 1073741824).toFixed(2) + ' GB');
+function renderShelf() {
+  const box = $('shelfList');
+  box.innerHTML = '';
+  for (const s of shelfItems) {
+    const el = document.createElement('div');
+    el.className = 'sh-item';
+    el.draggable = true;
+    el.title = s.name + (s.dir ? ' (folder)' : ' · ' + fileSize(s.size)) + '\nDrag it into any app · click to open · right-click to show in its folder';
+    el.innerHTML = (s.icon ? '<img alt="">' : '<i class="ph"></i>') + '<span class="nm"></span><button class="x-btn" title="Take off the shelf">×</button>';
+    if (s.icon) el.querySelector('img').src = s.icon;
+    el.querySelector('.nm').textContent = s.name;
+    el.addEventListener('dragstart', (e) => { e.preventDefault(); api.shelfDrag([s.id]); });
+    el.addEventListener('click', (e) => { e.stopPropagation(); api.shelfOpen(s.id); });
+    el.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); api.shelfReveal(s.id); });
+    el.querySelector('.x-btn').addEventListener('click', (e) => { e.stopPropagation(); api.shelfRemove(s.id); });
+    box.appendChild(el);
+  }
+  const files = shelfItems.filter((s) => !s.dir);
+  $('shelfCount').textContent = shelfItems.length ? `${shelfItems.length} item${shelfItems.length === 1 ? '' : 's'} · ${fileSize(files.reduce((a, s) => a + s.size, 0))}` : '';
+  $('shelfBadge').textContent = shelfItems.length || '';
+  $('shelfPhoneBtn').disabled = !files.length;
+  document.querySelector('.p-shelf').classList.toggle('empty', !shelfItems.length);
+}
+api.onShelf((list) => { shelfItems = Array.isArray(list) ? list : []; renderShelf(); });
+api.getShelf().then((list) => { shelfItems = list || []; renderShelf(); });
+$('shelfClear').addEventListener('click', (e) => { e.stopPropagation(); api.shelfClear(); });
+
+// Send to phone: a QR code for a page this PC serves on the network, until Done.
+function closeQr() {
+  if (!qrOpen) return;
+  qrOpen = false;
+  document.querySelector('.p-shelf').classList.remove('qr-on');
+  api.shelfPhoneStop();
+}
+$('shelfPhoneBtn').addEventListener('click', (e) => { e.stopPropagation(); api.shelfPhone(); });
+$('qrDone').addEventListener('click', (e) => { e.stopPropagation(); closeQr(); if (!ui.hovering) setState(restingState()); });
+api.onShelfPhone((d) => {
+  if (!d) { if (qrOpen) { qrOpen = false; document.querySelector('.p-shelf').classList.remove('qr-on'); } return; }
+  if (d.error) { $('shelfCount').textContent = d.error; return; }
+  qrOpen = true;
+  $('qrBox').innerHTML = d.svg;
+  $('qrUrl').textContent = d.url;
+  document.querySelector('.p-shelf').classList.add('qr-on');
+});
+
+// Files dragged over the notch: it opens on the Shelf; dropped ones go on it. (Anything else
+// dropped is ignored, so the notch never loads it in its place.)
+let dragDepth = 0;
+const hasFiles = (e) => e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files');
+document.addEventListener('dragenter', (e) => {
+  e.preventDefault();
+  if (!hasFiles(e) || ui.hold) return;
+  dragDepth++;
+  clearTimeout(T.leave);
+  if (ui.tab !== 'shelf') setTab('shelf');
+  if (ui.state !== 'expanded') setState('expanded');
+  notch.classList.add('dropping');
+});
+document.addEventListener('dragover', (e) => { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = hasFiles(e) ? 'copy' : 'none'; });
+document.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; notch.classList.remove('dropping'); } });
+document.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  notch.classList.remove('dropping');
+  if (!hasFiles(e)) return;
+  const paths = [...e.dataTransfer.files].map((f) => api.pathForFile(f)).filter(Boolean);
+  if (paths.length) api.shelfAdd(paths);
+});
+
+/* ================================================================ lyrics */
+
+let lyrics = { key: '', lines: null };
+let lyricAt = -2;
+function renderLyric(force) {
+  const show = !!S.lyrics && ui.tab === 'home' && media.has && lyrics.key === String(media.key) && !!lyrics.lines;
+  if (show !== notch.classList.contains('has-lyrics')) notch.classList.toggle('has-lyrics', show);
+  if (!show) { lyricAt = -2; return; }
+  const pos = curPos() + 200;   // (a moment early, as the line starts being sung)
+  const l = lyrics.lines;
+  let i = -1;
+  while (i + 1 < l.length && l[i + 1][0] <= pos) i++;
+  if (i === lyricAt && !force) return;
+  lyricAt = i;
+  const cur = i >= 0 ? l[i][1] || '♪' : '♪';
+  const next = (l[i + 1] && l[i + 1][1]) || '';
+  const box = $('mLyric');
+  box.classList.add('swap');
+  setTimeout(() => { $('lyCur').textContent = cur; $('lyNext').textContent = next; box.classList.remove('swap'); }, force ? 0 : 160);
+}
+api.onLyrics((d) => { lyrics = { key: String(d.key), lines: d.lines || null }; renderLyric(true); });
+setInterval(() => { if (ui.state === 'expanded' && ui.tab === 'home') renderLyric(false); }, 250);
+
+/* ================================================================ reminders */
+
+const REPEAT_NAMES = { daily: 'every day', weekdays: 'weekdays', weekly: 'every week' };
+// "in 8 min", "Today 8:00 PM", "Tomorrow 9:00 AM", "Fri 9:00 AM", "12 Dec 9:00 AM"
+function remWhen(at) {
+  const d = new Date(at), now = new Date();
+  const mins = Math.round((at - now) / 60000);
+  if (mins > 0 && mins < 60) return `in ${mins} min`;
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const day = new Date(now); day.setHours(0, 0, 0, 0);
+  const diff = Math.round((new Date(d).setHours(0, 0, 0, 0) - day) / 86400000);
+  if (diff === 0) return 'Today ' + time;
+  if (diff === 1) return 'Tomorrow ' + time;
+  if (diff > 1 && diff < 7) return d.toLocaleDateString([], { weekday: 'short' }) + ' ' + time;
+  return d.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ' ' + time;
+}
+function renderReminders() {
+  const list = [...(S.reminders || [])].sort((a, b) => (a.snooze || a.at) - (b.snooze || b.at));
+  const box = $('remList');
+  box.innerHTML = '';
+  for (const r of list) {
+    const row = document.createElement('div');
+    row.className = 'rem-row';
+    row.innerHTML = `${icon('i-alarm')}<span class="t"></span><span class="w"></span><button class="x-btn" title="Remove">×</button>`;
+    row.querySelector('.t').textContent = r.text;
+    row.querySelector('.w').textContent = remWhen(r.snooze || r.at) + (r.repeat ? ' · ' + REPEAT_NAMES[r.repeat] : '') + (r.snooze ? ' · snoozed' : '');
+    row.querySelector('.x-btn').addEventListener('click', (e) => { e.stopPropagation(); api.remRemove(r.id); });
+    box.appendChild(row);
+  }
+  document.querySelector('.p-rem').classList.toggle('empty', !list.length);
+}
+setInterval(() => { if (ui.state === 'expanded' && ui.tab === 'reminders') renderReminders(); }, 30000);
+
+// When: a chip (in N minutes / at a time of day) or the time box; the next such time from now.
+let remPick = { min: 10 };
+function remPickTime() {
+  if (remPick.min) return Date.now() + remPick.min * 60000;
+  const [h, m] = String(remPick.hm || '09:00').split(':').map(Number);
+  const d = new Date(); d.setHours(h, m, 0, 0);
+  if (d.getTime() <= Date.now() + 30000) d.setDate(d.getDate() + 1);
+  return d.getTime();
+}
+function remChoose(pick, el) {
+  remPick = pick;
+  document.querySelectorAll('#remChips .chip').forEach((c) => c.classList.toggle('on', c === el));
+  $('remTime').classList.toggle('on', !el);
+}
+document.querySelectorAll('#remChips .chip').forEach((c) => c.addEventListener('click', (e) => {
+  e.stopPropagation();
+  remChoose(c.dataset.min ? { min: Number(c.dataset.min) } : { hm: c.dataset.hm }, c);
+}));
+$('remTime').addEventListener('change', () => { if ($('remTime').value) remChoose({ hm: $('remTime').value }, null); });
+$('remForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const text = $('remInput').value.trim();
+  if (!text) { $('remInput').focus(); return; }
+  api.remAdd({ text, at: remPickTime(), repeat: $('remRepeat').value });
+  $('remInput').value = '';
+  $('remTime').value = '';
+  $('remRepeat').value = '';
+  remChoose({ min: 10 }, document.querySelector('#remChips .chip'));
+});
+
+// A reminder that's due: in the notch until Snooze or Done (over a game: out of the way after
+// 15 s, and back in 10 minutes).
+let remNow = null;
+function remChime() {
+  if (S.reminderSound === false) return;
+  try {
+    const ac = new AudioContext();
+    [[880, 0], [1320, 0.16]].forEach(([f, t]) => {
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.type = 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, ac.currentTime + t);
+      g.gain.exponentialRampToValueAtTime(0.18, ac.currentTime + t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + t + 0.5);
+      o.connect(g).connect(ac.destination);
+      o.start(ac.currentTime + t); o.stop(ac.currentTime + t + 0.55);
+    });
+    setTimeout(() => ac.close(), 1200);
+  } catch { /* no sound */ }
+}
+function showReminder(r) {
+  if (ui.hold && ui.hold !== 'reminder') { api.remLater(r.id); return; }   // after the eye break / welcome
+  remNow = r;
+  for (const k of ['hud', 'toast', 'enter', 'leave']) clearTimeout(T[k]);
+  ui.hold = 'reminder';
+  setState('reminder');
+  $('remText').textContent = r.text || 'Reminder';
+  $('remSub').textContent = 'Reminder' + (r.repeat ? ' · ' + REPEAT_NAMES[r.repeat] : '');
+  remChime();
+  clearTimeout(T.rem);
+  if (ui.mode === 'game') T.rem = setTimeout(() => remAct('snooze'), 15000);
+}
+function remAct(kind) {
+  if (!remNow) return;
+  const id = remNow.id;
+  remNow = null;
+  clearTimeout(T.rem);
+  ui.hold = null;
+  ui.state = 'rem-done';
+  if (kind === 'done') api.remDone(id); else api.remSnooze(id, 10);
+  if (!nextNotif()) settle();
+}
+$('remDone').addEventListener('click', (e) => { e.stopPropagation(); remAct('done'); });
+$('remSnooze').addEventListener('click', (e) => { e.stopPropagation(); remAct('snooze'); });
+api.onReminder(showReminder);
+
+/* ================================================================ Controls tab */
+
+const ctl = { wifi: '', bt: '', power: '', access: '' };
+function ctlTile(id, on, sub, na) {
+  const t = $(id);
+  t.classList.toggle('on', !!on);
+  t.classList.toggle('na', !!na);
+  t.querySelector('span').textContent = sub;
+}
+function renderControls() {
+  // volume
+  const v = vol ? (vol.m ? 0 : vol.v) : 0;
+  $('cVolFill').style.width = v + '%';
+  $('cVolPct').textContent = !vol ? '–' : vol.m ? 'Off' : vol.v + '%';
+  $('cVolIc').innerHTML = icon(vol && (vol.m || vol.v === 0) ? 'i-spk-off' : 'i-spk');
+  // brightness: one row per display that can be set (up to 2), or the laptop's own
+  const ds = brightDisplays().slice(0, 2);
+  const rows = ds.length ? ds : typeof bright === 'number' && bright >= 0 ? [{ id: '', name: 'Brightness', v: bright }] : [];
+  const box = $('cBright');
+  const sig = rows.map((d) => d.id).join('|') + '#' + rows.length;
+  if (box.dataset.sig !== sig) {
+    box.dataset.sig = sig;
+    box.innerHTML = '';
+    for (const d of rows) {
+      const row = document.createElement('div');
+      row.className = 'ctl-row';
+      row.dataset.id = d.id;
+      row.title = d.name || 'Brightness';
+      row.innerHTML = `<span class="ic">${icon('i-sun')}</span><div class="ctl-track"><b></b></div><em></em>`;
+      makeDraggable(row.querySelector('.ctl-track'), (val) => {
+        if (d.id) {
+          const m = monitors.find((x) => x.id === d.id);
+          if (m) m.v = val;
+          dispTouched[d.id] = Date.now();
+          api.cmd(`mbright ${d.id} ${val}`);
+        } else { bright = val; api.cmd('bright ' + val); }
+        renderControls();
+      });
+      box.appendChild(row);
+    }
+  }
+  for (const row of box.children) {
+    const m = monitors.find((x) => x.id === row.dataset.id);
+    const val = row.dataset.id ? (m ? m.v : -1) : bright;
+    row.querySelector('b').style.width = Math.max(0, val || 0) + '%';
+    row.querySelector('em').textContent = typeof val === 'number' && val >= 0 ? val + '%' : '–';
+  }
+  // switches
+  const radio = (s) => (s === 'on' ? 'On' : s === 'off' ? 'Off' : ctl.access && ctl.access !== 'Allowed' ? 'Not allowed' : 'Not found');
+  ctlTile('cWifi', ctl.wifi === 'on', radio(ctl.wifi), !ctl.wifi);
+  ctlTile('cBt', ctl.bt === 'on', radio(ctl.bt), !ctl.bt);
+  ctlTile('cDnd', !!S.islandDnd, S.islandDnd ? 'On' : 'Off');
+  ctlTile('cMic', micsOff, micsOff ? 'Off in every app' : 'On', false);
+  $('cMic').querySelector('.ti').innerHTML = icon(micsOff ? 'i-mic-off' : 'i-mic');
+  const cur = outputs.find((o) => o.def);
+  ctlTile('cOut', false, cur ? outLabel(cur) : '–', outputs.length < 2);
+  $('cOut').title = outputs.length > 1 ? 'Click for the next sound output' : '';
+  document.querySelectorAll('#cPower button').forEach((b) => b.classList.toggle('on', b.dataset.mode === ctl.power));
+}
+makeDraggable($('cVolTrack'), (v) => { vol = { v, m: false }; api.cmd('vol ' + v); renderControls(); });
+$('cVolIc').addEventListener('click', (e) => { e.stopPropagation(); if (!vol) return; vol = { ...vol, m: !vol.m }; api.cmd('mute'); renderControls(); renderQuick(); });
+const ctlClick = (id, fn) => $(id).addEventListener('click', (e) => { e.stopPropagation(); fn(); });
+ctlClick('cWifi', () => { if (!ctl.wifi) return; ctl.wifi = ctl.wifi === 'on' ? 'off' : 'on'; renderControls(); api.cmd(`radio wifi ${ctl.wifi}`); });
+ctlClick('cBt', () => { if (!ctl.bt) return; ctl.bt = ctl.bt === 'on' ? 'off' : 'on'; renderControls(); api.cmd(`radio bt ${ctl.bt}`); });
+// (Windows has no safe way for apps to switch night light: its own page opens.)
+ctlClick('cNight', () => api.mbDo('uri', 'ms-settings:nightlight'));
+ctlClick('cDnd', () => api.set('islandDnd', !S.islandDnd));
+ctlClick('cMic', () => api.micToggle());
+ctlClick('cOut', () => { if (outputs.length > 1) $('qOut').click(); renderControls(); });
+document.querySelectorAll('#cPower button').forEach((b) => b.addEventListener('click', (e) => {
+  e.stopPropagation();
+  ctl.power = b.dataset.mode;
+  renderControls();
+  api.cmd('powermode ' + b.dataset.mode);
+}));
+// While the tab is open: Windows' switches can change elsewhere too.
+setInterval(() => { if (ui.state === 'expanded' && ui.tab === 'controls') api.cmd('controls'); }, 4000);
+
 /* ================================================================ system messages */
 
 api.onSys((d) => {
   if (d.t === 'privacy') { privacy = { mic: d.mic || [], cam: d.cam || [] }; renderPrivacy(); return; }
+  if (d.t === 'mics') { onMics(d); return; }
+  if (d.t === 'controls') { Object.assign(ctl, d); renderControls(); return; }
   if (d.t === 'outputs') { outputs = Array.isArray(d.list) ? d.list : []; renderQuick(); return; }
   if (d.t === 'power') { onPower(d); return; }
   if (d.t === 'call') { onCall(d); return; }
@@ -1787,6 +2099,7 @@ function applySettings(s) {
   const c = notch.classList;
   c.toggle('idle-small', s.idleStyle === 'small');
   c.toggle('idle-hidden', s.idleStyle === 'hidden');
+  c.toggle('shape-island', s.notchShape === 'island');
   c.toggle('no-compact-art', !s.compactArt);
   c.toggle('no-gear', !s.settingsInNotch);
   c.toggle('no-clips', !s.clipboardEnabled);
@@ -1797,6 +2110,7 @@ function applySettings(s) {
   }
   lastDay = '';
   renderQuick();
+  renderReminders();
   setTab(ui.tab);
   renderFocus();
   renderBattery();

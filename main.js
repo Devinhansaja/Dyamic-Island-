@@ -1,5 +1,5 @@
 const {
-  app, BrowserWindow, ipcMain, screen, Menu, Tray, nativeImage, nativeTheme, clipboard, desktopCapturer,
+  app, BrowserWindow, ipcMain, screen, Menu, Tray, nativeImage, nativeTheme, clipboard, desktopCapturer, globalShortcut,
 } = require('electron');
 const fs = require('fs');
 const os = require('os');
@@ -16,11 +16,16 @@ const DEFAULTS = {
   glassAmount: 50,            // Liquid Glass: 0 = frosted (more blur/tint), 100 = clear (more see-through)
   accent: '#5e8bff',
   idleStyle: 'thin',          // 'thin' | 'small' | 'hidden'
+  notchShape: 'notch',        // 'notch' (hangs from the top edge) | 'island' (floats just under it, rounded all round)
   notchWidth: 240,            // small notch width in px (180–340); idle / timer sizes follow it
   hideFullscreen: true,       // full-screen video
   gameMode: 'stats',          // during games: 'stats' | 'hide' | 'normal'
   gameShowNet: true,
   gameFps: true,              // FPS on the game strip (once Windows lets this account read it)
+  lyrics: false,              // lyrics that follow the song (asks lrclib.net for the song playing: its name and artist)
+  reminders: [],              // [{ id, text, at (ms), repeat: '' | 'daily' | 'weekdays' | 'weekly', snooze (ms, 0 = none) }]
+  reminderSound: true,        // a soft chime when one comes up
+  micKey: true,               // Ctrl+Alt+M mutes every microphone (in every app), and again turns them back on
   expandOnHover: true,
   hoverDelay: 0.5,            // seconds the mouse must rest on the notch before it opens
   launchAtLogin: false,
@@ -116,6 +121,7 @@ let fullscreenPid = 0;        // its process
 let appFull = false;          // an ordinary app is full screen: the Dock / menu bar hide until the mouse reaches the edge
 let mode = 'normal';         // 'normal' | 'game' | 'video'
 let eyeShowing = false;       // an eye break is on screen (see "eye breaks")
+let remShowing = false;       // a reminder is on screen (see "reminders")
 
 // Full-screen apps that are browsers or players count as "video", everything else as a game.
 const VIDEO_APPS = new Set([
@@ -199,6 +205,8 @@ function setSetting(key, value) {
     if (value) approveStartup(true);
   }
   if (key === 'trayIcon') updateTray();
+  if (key === 'micKey') applyMicKey();
+  if (key === 'lyrics') { lyricsFor = ''; fetchLyrics(lastSys.media); }
   if (key === 'hideFullscreen') updateVisibility();
   if (key === 'gameMode') {
     if (mode === 'game' && value === 'stats') startPerf(); else stopPerf();
@@ -312,9 +320,13 @@ function createIsland() {
   win.setIgnoreMouseEvents(true, { forward: true });
   win.loadFile('index.html');
   win.once('ready-to-show', updateVisibility);
+  // Nothing dropped on the notch (or clicked in it) may load another page in its place.
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   // The notch's page crashed: load it again (its state is replayed once it's loaded).
   win.webContents.on('render-process-gone', () => setTimeout(() => { if (win && !win.isDestroyed()) win.reload(); }, 1000));
   win.webContents.on('did-finish-load', () => {
+    remFiring = null; remShowing = false;   // (a reminder on screen when the page reloaded comes up again)
     setTimeout(replayState, 300);
     win.webContents.send('mode', modeInfo());
     // Windows just started: say welcome (once; not again if the notch page reloads).
@@ -400,7 +412,7 @@ function updateVisibility() {
     syncHelper();
   } else if (trackGame()) { win.webContents.send('mode', modeInfo()); syncFps(); }   // straight from one game to another
   // (An eye break is always shown, even when the notch is set to hide for games / video.)
-  const hide = !eyeShowing && ((mode === 'video' && settings.hideFullscreen) || (mode === 'game' && settings.gameMode === 'hide'));
+  const hide = !eyeShowing && !remShowing && ((mode === 'video' && settings.hideFullscreen) || (mode === 'game' && settings.gameMode === 'hide'));
   if (hide && win.isVisible()) win.hide();
   if (!hide && !win.isVisible()) {
     win.showInactive();
@@ -454,7 +466,7 @@ setInterval(() => {
   // Hovering the mic / camera dots only shows a label; the window stays click-through.
   const ph = inRect(hitRect.priv, x, y);
   if (ph !== privHover) { privHover = ph; win.webContents.send('privhover', ph); }
-  if (mode === 'game' && settings.gameMode === 'stats') return; // stats strip is click-through
+  if (mode === 'game' && settings.gameMode === 'stats' && !remShowing) return; // stats strip is click-through (a reminder's buttons aren't)
   const inside = x >= hitRect.x && x <= hitRect.x + hitRect.w && y >= hitRect.y && y <= hitRect.y + hitRect.h;
   if (inside !== hovering) {
     hovering = inside;
@@ -534,6 +546,239 @@ function endEyeBreak() {
   clearTimeout(eyeTimer);
   updateVisibility();   // hide again if a game / video wants the notch hidden
 }
+
+/* ------------------------------------------------------------------ lyrics
+   Lyrics with their timing, from LRCLIB (a free lyrics database), only when "Lyrics" is on, and only
+   for the song that's playing: its name, artist, album and length are what it's asked for. Kept in
+   memory for the songs played since Isle started. */
+const lyricsCache = new Map();   // song -> [[ms, line], ...] | null (none found)
+let lyricsFor = '';
+// Names as they come from video sites: "Song (Official Video)", "Artist - Topic"...
+function cleanSongTitle(t) {
+  return String(t || '')
+    .replace(/\s*[([][^)\]]*\b(official|video|audio|lyrics?|visuali[sz]er|remaster(ed)?|hd|4k|mv|m\/v)\b[^)\]]*[)\]]/gi, '')
+    .replace(/\s*[|｜].*$/, '').trim();
+}
+function parseLrc(text) {
+  const lines = [];
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const m = /^\[(\d+):(\d+(?:\.\d+)?)\](.*)$/.exec(raw.trim());
+    if (m) lines.push([Math.round((Number(m[1]) * 60 + Number(m[2])) * 1000), m[3].trim()]);
+  }
+  return lines.length > 2 ? lines.sort((a, b) => a[0] - b[0]) : null;
+}
+async function lyricsLookup(artist, title, album, durMs) {
+  const { net } = require('electron');
+  const get = async (url) => {
+    const r = await net.fetch(url, { headers: { 'User-Agent': 'Isle (https://github.com/Devinhansaja/Dyamic-Island-)' }, signal: AbortSignal.timeout(8000) });
+    return r.ok ? r.json() : null;
+  };
+  const q = new URLSearchParams({ artist_name: artist, track_name: title });
+  if (album) q.set('album_name', album);
+  if (durMs) q.set('duration', String(Math.round(durMs / 1000)));
+  const exact = await get('https://lrclib.net/api/get?' + q).catch(() => null);
+  if (exact && exact.syncedLyrics) return exact.syncedLyrics;
+  const found = await get('https://lrclib.net/api/search?' + new URLSearchParams({ artist_name: artist, track_name: title })).catch(() => null);
+  const best = (Array.isArray(found) ? found : []).filter((x) => x.syncedLyrics)
+    .sort((a, b) => Math.abs((a.duration || 0) * 1000 - durMs) - Math.abs((b.duration || 0) * 1000 - durMs))[0];
+  return best && (!durMs || Math.abs(best.duration * 1000 - durMs) < 8000) ? best.syncedLyrics : null;
+}
+function sendLyrics(key, lines) { if (win && !win.isDestroyed()) win.webContents.send('lyrics', { key, lines }); }
+async function fetchLyrics(m) {
+  if (!settings.lyrics || !m || !m.has || !m.title) return;
+  const key = String(m.key || `${m.artist}|${m.title}`);
+  if (key === lyricsFor) return;
+  lyricsFor = key;
+  if (lyricsCache.has(key)) { sendLyrics(key, lyricsCache.get(key)); return; }
+  sendLyrics(key, null);
+  let lines = null;
+  try {
+    const artist = String(m.artist || '').replace(/\s*-\s*Topic$/i, '').trim();
+    const title = cleanSongTitle(m.title);
+    let lrc = artist ? await lyricsLookup(artist, title, m.album, m.dur || 0) : null;
+    // A video's title can hold both: "Artist - Song".
+    if (!lrc && / - /.test(title)) {
+      const [a, ...rest] = title.split(' - ');
+      lrc = await lyricsLookup(a.trim(), cleanSongTitle(rest.join(' - ')), '', m.dur || 0);
+    }
+    lines = parseLrc(lrc);
+  } catch { lyricsFor = ''; return; }   // offline: tried again with the next song change
+  lyricsCache.set(key, lines);
+  if (lyricsCache.size > 80) lyricsCache.delete(lyricsCache.keys().next().value);
+  if (lyricsFor === key) sendLyrics(key, lines);
+}
+ipcMain.on('lyrics:get', () => { lyricsFor = ''; fetchLyrics(lastSys.media); });
+
+/* ------------------------------------------------------------------ file shelf + send to phone
+   Files and folders dropped on the notch wait on its Shelf (the files themselves stay where they
+   are; the shelf keeps their places, also over a restart) and can be dragged out into any app.
+   "Send to phone" serves the shelf's files on this network for a phone that scans the QR code: a
+   page at a random port and a random 128-bit key, on this PC's network address only, while the
+   code is on screen (10 minutes at most). Nothing is sent anywhere else. */
+const qr = require('./qr');
+const crypto = require('crypto');
+let shelf = [];        // { id, path, name, size, dir, icon (data URL), img (NativeImage) }
+let phone = null;      // { server, token, url, stopT }
+const shelfFile = () => path.join(app.getPath('userData'), 'shelf.json');
+function saveShelf() { try { fs.writeFileSync(shelfFile(), JSON.stringify(shelf.map((s) => s.path))); } catch { /* ignore */ } }
+async function shelfItem(p) {
+  const st = fs.statSync(p);
+  let img = null;
+  try { img = await app.getFileIcon(p, { size: 'normal' }); } catch { /* no icon */ }
+  return { id: crypto.randomBytes(6).toString('hex'), path: p, name: path.basename(p) || p, size: st.isDirectory() ? 0 : st.size, dir: st.isDirectory(), icon: img ? img.toDataURL() : '', img };
+}
+function sendShelf() { broadcast('shelf', shelf.map(({ id, name, size, dir, icon }) => ({ id, name, size, dir, icon }))); }
+app.whenReady().then(async () => {
+  try {
+    for (const p of JSON.parse(fs.readFileSync(shelfFile(), 'utf8'))) {
+      if (typeof p === 'string' && fs.existsSync(p)) shelf.push(await shelfItem(p));
+    }
+  } catch { /* no shelf yet */ }
+  sendShelf();
+});
+ipcMain.handle('shelf:get', () => shelf.map(({ id, name, size, dir, icon }) => ({ id, name, size, dir, icon })));
+ipcMain.on('shelf:add', async (_e, paths) => {
+  for (const p of (Array.isArray(paths) ? paths : []).slice(0, 50)) {
+    if (typeof p !== 'string' || !path.isAbsolute(p) || shelf.some((s) => s.path.toLowerCase() === p.toLowerCase())) continue;
+    try { if (fs.existsSync(p)) shelf.push(await shelfItem(p)); } catch { /* unreadable */ }
+  }
+  shelf = shelf.slice(-60);
+  saveShelf();
+  sendShelf();
+});
+ipcMain.on('shelf:remove', (_e, id) => { shelf = shelf.filter((s) => s.id !== id); saveShelf(); sendShelf(); });
+ipcMain.on('shelf:clear', () => { shelf = []; saveShelf(); sendShelf(); });
+ipcMain.on('shelf:open', (_e, id) => { const s = shelf.find((x) => x.id === id); if (s) require('electron').shell.openPath(s.path); });
+ipcMain.on('shelf:reveal', (_e, id) => { const s = shelf.find((x) => x.id === id); if (s) require('electron').shell.showItemInFolder(s.path); });
+// Dragged out of the notch: Windows' own drag, so any app (Explorer, a mail, a chat) takes the files.
+ipcMain.on('shelf:drag', (e, ids) => {
+  const items = shelf.filter((s) => (Array.isArray(ids) ? ids : [ids]).includes(s.id) && fs.existsSync(s.path));
+  if (!items.length) return;
+  let icon = items[0].img && !items[0].img.isEmpty() ? items[0].img : nativeImage.createFromPath(path.join(__dirname, 'assets', 'icon.png')).resize({ width: 32 });
+  e.sender.startDrag({ file: items[0].path, files: items.map((s) => s.path), icon });
+});
+
+// This PC's address on the local network (not a virtual adapter's), for the phone to reach.
+function lanAddress() {
+  const skip = /vethernet|virtual|vmware|hyper-v|wsl|loopback|bluetooth|tailscale|zerotier|vpn/i;
+  const priv = (a) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a);
+  let best = '';
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
+    if (skip.test(name)) continue;
+    for (const a of list || []) {
+      if (a.family !== 'IPv4' || a.internal) continue;
+      if (priv(a.address)) return a.address;
+      best = best || a.address;
+    }
+  }
+  return best;
+}
+function stopPhone() {
+  if (!phone) return;
+  clearTimeout(phone.stopT);
+  try { phone.server.close(); } catch { /* closed */ }
+  phone = null;
+  broadcast('shelf:phone', null);
+}
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const sizeText = (n) => (n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(0) + ' KB' : n < 1073741824 ? (n / 1048576).toFixed(1) + ' MB' : (n / 1073741824).toFixed(2) + ' GB');
+function servePhone(req, res, token) {
+  const parts = decodeURIComponent((req.url || '').split('?')[0]).split('/').filter(Boolean);
+  const keyOk = parts[0] && parts[0].length === token.length && crypto.timingSafeEqual(Buffer.from(parts[0]), Buffer.from(token));
+  if (req.method !== 'GET' || !keyOk) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Not found'); return; }
+  const files = shelf.filter((s) => !s.dir);
+  if (parts.length === 1) {
+    const rows = files.map((s) => `<a class="f" href="/${token}/f/${s.id}/${encodeURIComponent(s.name)}" download><span class="n">${esc(s.name)}</span><span class="s">${sizeText(s.size)}</span><span class="d">Download</span></a>`).join('');
+    const folders = shelf.length - files.length;
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'", 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' });
+    res.end(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Files from Isle</title>
+<style>body{margin:0;font:15px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;background:#0b0b0d;color:#f5f5f7;padding:22px 16px}h1{font-size:20px;margin:0 0 4px}p{color:#9a9aa2;margin:0 0 18px;font-size:13px}
+.f{display:flex;align-items:center;gap:10px;padding:13px 14px;margin-bottom:8px;border-radius:14px;background:#1c1c20;color:inherit;text-decoration:none}.n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}.s{color:#9a9aa2;font-size:12px}.d{background:#0a84ff;color:#fff;border-radius:10px;padding:6px 11px;font-size:13px;font-weight:600}</style></head>
+<body><h1>Files from Isle</h1><p>${files.length} file${files.length === 1 ? '' : 's'} from the PC${folders ? ` (${folders} folder${folders === 1 ? ' isn\'t' : 's aren\'t'} sent)` : ''}. This page works while the code is open on the PC.</p>${rows || '<p>Nothing on the shelf.</p>'}</body></html>`);
+    return;
+  }
+  const s = parts[1] === 'f' && files.find((x) => x.id === parts[2]);
+  if (!s || !fs.existsSync(s.path)) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Not found'); return; }
+  const st = fs.statSync(s.path);
+  res.writeHead(200, {
+    'Content-Type': 'application/octet-stream', 'Content-Length': st.size, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+    'Content-Disposition': `attachment; filename="${s.name.replace(/[^\x20-\x7e]|["\\]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(s.name)}`,
+  });
+  fs.createReadStream(s.path).on('error', () => res.destroy()).pipe(res);
+}
+ipcMain.on('shelf:phone', () => {
+  stopPhone();
+  const ip = lanAddress();
+  if (!ip) { broadcast('shelf:phone', { error: 'This PC is not on a network' }); return; }
+  const token = crypto.randomBytes(16).toString('hex');
+  const server = require('http').createServer((req, res) => {
+    try { servePhone(req, res, token); } catch { try { res.writeHead(400); res.end(); } catch { /* gone */ } }   // (a malformed address)
+  });
+  server.on('error', () => { stopPhone(); broadcast('shelf:phone', { error: 'Could not start sharing' }); });
+  server.listen(0, ip, () => {
+    const url = `http://${ip}:${server.address().port}/${token}/`;
+    phone = { server, token, url, stopT: setTimeout(stopPhone, 10 * 60 * 1000) };
+    broadcast('shelf:phone', { url, svg: qr.svg(url) });
+  });
+});
+ipcMain.on('shelf:phone-stop', stopPhone);
+app.on('before-quit', stopPhone);
+
+/* ------------------------------------------------------------------ reminders
+   Set in the notch's Reminders tab and kept in the settings. When one is due the notch shows it
+   (also over games and full-screen video, like an eye break) with Snooze and Done; repeating ones
+   move on to their next day. Ones that came due while the PC was off or asleep come up on wake. */
+let remFiring = null;   // id of the reminder on screen
+const REPEATS = ['', 'daily', 'weekdays', 'weekly'];
+const remDue = (r) => r.snooze || r.at;
+function saveReminders(list) { setSetting('reminders', list); }
+// The next time a repeating reminder comes up, after "from".
+function remNext(r, from) {
+  const d = new Date(r.at);
+  const step = () => d.setDate(d.getDate() + (r.repeat === 'weekly' ? 7 : 1));
+  do {
+    step();
+    while (r.repeat === 'weekdays' && (d.getDay() === 0 || d.getDay() === 6)) step();
+  } while (d.getTime() <= from);
+  return d.getTime();
+}
+function checkReminders() {
+  if (remFiring || !win || win.isDestroyed()) return;
+  const now = Date.now();
+  const due = (settings.reminders || []).filter((r) => remDue(r) <= now).sort((a, b) => remDue(a) - remDue(b))[0];
+  if (!due) return;
+  remFiring = due.id;
+  remShowing = true;
+  if (!win.isVisible()) win.showInactive();
+  win.setAlwaysOnTop(true, 'screen-saver');
+  win.moveTop();
+  win.webContents.send('reminder', due);
+}
+setInterval(checkReminders, 5000);
+app.whenReady().then(() => {
+  setTimeout(checkReminders, 8000);
+  require('electron').powerMonitor.on('resume', () => setTimeout(checkReminders, 4000));
+});
+function remFinish(id, change) {
+  const list = (settings.reminders || []).map((r) => (r.id === id ? change(r) : r)).filter(Boolean);
+  saveReminders(list);
+  if (remFiring === id) { remFiring = null; remShowing = false; updateVisibility(); }
+  setTimeout(checkReminders, 1500);
+}
+ipcMain.on('rem:add', (_e, r) => {
+  const text = String((r && r.text) || '').trim().slice(0, 120);
+  const at = Number(r && r.at);
+  const repeat = REPEATS.includes(r && r.repeat) ? r.repeat : '';
+  if (!text || !Number.isFinite(at)) return;
+  const list = [...(settings.reminders || []), { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), text, at: Math.max(at, Date.now() + 5000), repeat, snooze: 0 }];
+  saveReminders(list.slice(-50));
+});
+ipcMain.on('rem:remove', (_e, id) => remFinish(String(id), () => null));
+// Done: a repeating one moves on to its next time, a single one is gone.
+ipcMain.on('rem:done', (_e, id) => remFinish(String(id), (r) => (r.repeat ? { ...r, at: remNext(r, Date.now()), snooze: 0 } : null)));
+ipcMain.on('rem:snooze', (_e, id, min) => remFinish(String(id), (r) => ({ ...r, snooze: Date.now() + Math.max(1, Math.min(240, Number(min) || 10)) * 60000 })));
+// The notch is busy (an eye break, the welcome): again in half a minute.
+ipcMain.on('rem:later', (_e, id) => remFinish(String(id), (r) => ({ ...r, snooze: Date.now() + 30000 })));
 
 /* ------------------------------------------------------------------ dock
    A Mac-style Dock at the bottom of the main screen: pinned apps, open apps (with a dot),
@@ -1154,7 +1399,7 @@ function onHelperMessage(msg) {
     setTimeout(refreshDevices, 1200);
     if (msg.added && msg.added.length) setTimeout(refreshDevices, 7000);
   }
-  if (msg.t === 'media') { lastSys.media = msg; if (msg.appPath) sendAppIcon(msg.app, msg.appPath); }
+  if (msg.t === 'media') { lastSys.media = msg; if (msg.appPath) sendAppIcon(msg.app, msg.appPath); fetchLyrics(msg); }
   if (msg.t === 'art') lastSys.art = msg;
   if (msg.t === 'privacy') lastSys.privacy = msg;
   if (msg.t === 'power') lastSys.power = msg;
@@ -1163,6 +1408,7 @@ function onHelperMessage(msg) {
   if (msg.t === 'outputs') lastSys.outputs = msg;   // the sound outputs, for picking one
   if ((msg.t === 'power' || msg.t === 'vol' || msg.t === 'outputs') && mbWin && !mbWin.isDestroyed()) mbWin.webContents.send('mb:sys', msg);
   if (msg.t === 'monitors') lastSys.monitors = { ...msg, show: false }; // replayed without popping the HUD
+  if (msg.t === 'mics') lastSys.mics = { ...msg, replay: true };
   if (win && !win.isDestroyed()) win.webContents.send('sys', msg);
 }
 
@@ -1221,9 +1467,29 @@ async function onNotification(msg) {
 
 // Last known media / art / volume, replayed whenever the island page (re)loads.
 const lastSys = {};
+
+/* ------------------------------------------------------------------ microphone mute key
+   Ctrl+Alt+M mutes every microphone in Windows itself (so in every app at once), and turns them
+   back on. The notch shows it; the helper reports the microphones' state ({t:'mics'}). */
+// (Another program may already use Ctrl+Alt+M: then it stays theirs and Ctrl+Alt+Shift+M is used.)
+const MIC_KEYS = ['Control+Alt+M', 'Control+Alt+Shift+M'];
+let micKey = '';   // the one in use ('' = none)
+function applyMicKey() {
+  if (micKey) { globalShortcut.unregister(micKey); micKey = ''; }
+  if (settings.micKey) {
+    for (const k of MIC_KEYS) {
+      try { if (globalShortcut.register(k, () => helperCmd('micall'))) { micKey = k; break; } } catch { /* not this one */ }
+    }
+  }
+  broadcast('mic:key', micKey.replace('Control', 'Ctrl').replace(/\+/g, '+'));
+}
+ipcMain.handle('mic:key', () => micKey.replace('Control', 'Ctrl'));
+app.whenReady().then(applyMicKey);
+app.on('will-quit', () => globalShortcut.unregisterAll());
+ipcMain.on('mic:toggle', () => helperCmd('micall'));
 function replayState() {
   if (!win || win.isDestroyed()) return;
-  for (const k of ['vol', 'outputs', 'bright', 'monitors', 'privacy', 'power', 'media', 'art']) if (lastSys[k]) win.webContents.send('sys', lastSys[k]);
+  for (const k of ['vol', 'outputs', 'mics', 'bright', 'monitors', 'privacy', 'power', 'media', 'art']) if (lastSys[k]) win.webContents.send('sys', lastSys[k]);
   for (const [app, url] of appIconByApp) win.webContents.send('appicon', { app, url });
 }
 
