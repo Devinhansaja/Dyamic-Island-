@@ -533,7 +533,7 @@ html[data-theme=glass] .t-badge { border-color: rgba(255, 255, 255, .45); }
 
 .v-expanded { width: var(--ew); height: var(--eh); padding: 4px 16px 14px; display: flex; flex-direction: column; transition: opacity .18s var(--ease), transform .4s var(--ease), filter .22s var(--ease), width var(--dur) var(--spring), height var(--dur) var(--spring); }
 
-.topbar { height: 34px; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; flex: none; }
+.topbar { height: 34px; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; flex: none; }
 .side.right { justify-self: end; }
 
 /* quick toggles + privacy label (top-left of the open notch) */
@@ -559,6 +559,11 @@ html[data-theme=glass] .t-badge { border-color: rgba(255, 255, 255, .45); }
 #notch.mic-muted .q-btn.call-mute .on { display: none; }
 #notch.mic-muted .q-btn.call-mute .off { display: block; }
 .q-btn.call-end { background: var(--red); color: #fff; }
+/* The left side is only ~120px wide: on a call the call controls take it (the toggles come
+   back when it ends), so nothing runs over the tabs. */
+.q-btn, .q-call { flex: none; }
+#notch.call-on .side.quick > .q-btn, #notch.call-on .q-outname { display: none; }
+#notch.call-on .q-call { margin-left: 0; padding-left: 0; border-left: 0; }
 .priv-label { display: none; align-items: center; gap: 4px; margin-left: 4px; font-size: 11px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px; }
 .priv-label.on { display: inline-flex; }
 .priv-label svg { width: 12px; height: 12px; flex: none; }
