@@ -1795,6 +1795,7 @@ namespace IsleNative {
 
     class Mon { public string Id, Name, Kind; public bool Primary; public IntPtr Phys; public bool HasPhys; public int Value = -1; public uint Max = 100; }   // note: a physical-monitor handle can be 0
     static readonly object gate = new object();
+    static readonly object ddc = new object();   // DDC/CI calls vs. handles being replaced
     static System.Collections.Generic.List<Mon> list = new System.Collections.Generic.List<Mon>();
     static string topo = "";
     static string internalCode;            // e.g. "AUO7EAD" (the laptop panel)
@@ -1864,9 +1865,11 @@ namespace IsleNative {
         found.Add(new object[] { hm, code, (mi.dwFlags & 1) != 0 });
         return true;
       }, IntPtr.Zero);
+      // The display handles are part of it: when Windows re-creates the displays (a monitor
+      // slept and woke, a cable was re-plugged) the old DDC/CI handles stop working.
       var sig = new System.Text.StringBuilder();
-      foreach (var f in found) sig.Append(f[1]).Append(f[2]).Append(';');
-      lock (gate) {
+      foreach (var f in found) sig.Append(((IntPtr)f[0]).ToInt64()).Append(f[1]).Append(f[2]).Append(';');
+      lock (ddc) lock (gate) {
         if (sig.ToString() == topo) return false;
         topo = sig.ToString();
         foreach (var m in list) if (m.HasPhys) DestroyPhysicalMonitor(m.Phys);
@@ -1911,21 +1914,73 @@ namespace IsleNative {
 
     static bool HasExternal() { foreach (var m in list) if (m.Kind == "monitor" && m.HasPhys && m.Value >= 0) return true; return false; }
 
+    static Mon Find(string id) {
+      lock (gate) foreach (var m in list) if (m.Id == id && (m.HasPhys || m.Kind == "laptop")) return m;
+      return null;
+    }
+
+    // One DDC/CI brightness write. A handle that stopped working (the displays were re-created)
+    // fails: then the monitors are looked up again and the write is tried once more.
+    static bool Write(string id, int v) {
+      for (int attempt = 0; attempt < 2; attempt++) {
+        var m = Find(id);
+        if (m == null || m.Kind == "laptop") return false;
+        bool ok = false;
+        lock (ddc) { try { ok = SetVCPFeature(m.Phys, 0x10, (uint)Math.Round(v * m.Max / 100.0)); } catch { } }
+        if (ok) { m.Value = v; return true; }
+        lock (gate) topo = "";
+        if (Refresh()) Report(false);
+        System.Threading.Thread.Sleep(60);
+      }
+      return false;
+    }
+
+    // Every 20 s while nothing is being set: the levels again, in case they were changed with
+    // the monitor's own buttons (a brightness key adds its step to the level known here).
+    static void Reread() {
+      bool changed = false;
+      System.Collections.Generic.List<Mon> ms;
+      lock (gate) ms = new System.Collections.Generic.List<Mon>(list);
+      foreach (var m in ms) {
+        if (m.Kind == "laptop" || !m.HasPhys || m.Value < 0) continue;
+        uint t, cur = 0, max = 0; bool read = false;
+        lock (ddc) { try { read = GetVCPFeatureAndVCPFeatureReply(m.Phys, 0x10, out t, out cur, out max) && max > 0; } catch { } }
+        if (!read) continue;
+        int v = (int)Math.Round(cur * 100.0 / max);
+        lock (gate) { if (pending.ContainsKey(m.Id)) continue; if (v != m.Value) { m.Value = v; m.Max = max; changed = true; } }
+      }
+      if (changed) Report(false);
+    }
+
     // DDC/CI is slow (~50 ms a write), so writes are done here, only the newest value per monitor.
+    // Once the changes stop, each monitor is read back: some drop a write that comes too soon
+    // after the one before, which would leave them short of the level asked for.
     static void Work() {
+      var written = new System.Collections.Generic.Dictionary<string, int>();
       while (true) {
-        wake.WaitOne();
+        if (!wake.WaitOne(written.Count > 0 ? 400 : 20000)) {
+          if (written.Count == 0) { Reread(); continue; }
+          foreach (var kv in written) {
+            var m = Find(kv.Key);
+            if (m == null || m.Kind == "laptop") continue;
+            uint t, cur = 0, max = 0; bool read = false;
+            lock (ddc) { try { read = GetVCPFeatureAndVCPFeatureReply(m.Phys, 0x10, out t, out cur, out max) && max > 0; } catch { } }
+            if (!read || Math.Abs((int)Math.Round(cur * 100.0 / max) - kv.Value) > 1) Write(kv.Key, kv.Value);
+          }
+          written.Clear();
+          continue;
+        }
         while (true) {
-          string id = null; int v = 0; Mon target = null;
+          string id = null; int v = 0;
           lock (gate) {
             foreach (var kv in pending) { id = kv.Key; v = kv.Value; break; }
             if (id == null) break;
             pending.Remove(id);
-            foreach (var m in list) if (m.Id == id && (m.HasPhys || m.Kind == "laptop")) target = m;
           }
+          var target = Find(id);
           if (target == null) continue;
           if (target.Kind == "laptop") SetInternal(v);
-          else { try { SetVCPFeature(target.Phys, 0x10, (uint)Math.Round(v * target.Max / 100.0)); } catch { } }
+          else if (Write(id, v)) written[id] = v;
         }
       }
     }
