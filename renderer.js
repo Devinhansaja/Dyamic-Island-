@@ -999,6 +999,7 @@ async function dlGo(o) {
   if (!dlInfoData) return;
   let r;
   try { r = await api.dlStart({ url: dlInfoData.url, title: dlInfoData.title, thumb: dlInfoData.thumb, ...o }); } catch { r = { ok: false, error: 'The download couldn\'t start' }; }
+  if (r && r.canceled) return; // closed the folder picker: keep the choices open
   if (r && r.ok === false) { dlMsg(r.error || 'The download couldn\'t start'); return; }
   $('dlInfo').classList.remove('on');
   $('dlUrl').value = '';

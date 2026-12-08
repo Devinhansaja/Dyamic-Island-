@@ -44,7 +44,8 @@ const DEFAULTS = {
   notifPreview: true,         // show message text, not just the app name
   islandDnd: false,           // collect notifications silently (badge only)
   hideWindowsNotifs: true,    // turn on Windows "Do not disturb" while Isle runs (restored on quit)
-  downloadDir: '',            // '' = Downloads\Isle
+  downloadDir: '',            // '' = Downloads\Isle (also the last folder picked)
+  dlAsk: true,                // ask where to save each time a download starts
   suggestDownloads: true,     // a copied video link opens Downloads with it ready
   dlCookies: '',              // '' | 'firefox' | 'edge' | 'chrome' | 'brave': use that browser's sign-in
   chargingAlert: true,
@@ -1216,9 +1217,8 @@ function pushDownloads(now = false) {
   if (!dlPushTimer) dlPushTimer = setTimeout(send, 200);
 }
 
-function startDownload({ url, kind, height, title, thumb }) {
+function startDownload({ url, kind, height, title, thumb }, dir = downloadDir()) {
   if (!webLink(url)) return { ok: false, error: 'That isn\'t a web link' };
-  const dir = downloadDir();
   try { fs.mkdirSync(dir, { recursive: true }); } catch { return { ok: false, error: `Can't save to ${dir} (is that drive still there?). Pick another folder in Settings.` }; }
   const id = ++dlSeq;
   const label = kind === 'audio' ? 'MP3' : height ? `${height}p` : 'Best';
@@ -1678,7 +1678,19 @@ ipcMain.on('action', (_e, a) => {
 ipcMain.on('eyes:done', () => endEyeBreak());
 
 ipcMain.handle('dl:info', (_e, url) => videoInfo(String(url || '').trim()));
-ipcMain.handle('dl:start', (_e, opts) => startDownload(opts || {}));
+ipcMain.handle('dl:start', async (_e, opts) => {
+  opts = opts || {};
+  if (!webLink(opts.url)) return { ok: false, error: 'That isn\'t a web link' };
+  if (settings.dlAsk === false) return startDownload(opts);
+  // Ask where to save it, starting in the folder picked last time. Owned by the notch
+  // (always on top) so the picker never opens hidden behind other windows.
+  const { dialog } = require('electron');
+  const o = { title: 'Save the download to…', buttonLabel: 'Save here', properties: ['openDirectory', 'createDirectory'], defaultPath: downloadDir() };
+  const r = await (win && !win.isDestroyed() ? dialog.showOpenDialog(win, o) : dialog.showOpenDialog(o));
+  if (r.canceled || !r.filePaths[0]) return { ok: false, canceled: true };
+  setSetting('downloadDir', r.filePaths[0]);
+  return startDownload(opts, r.filePaths[0]);
+});
 ipcMain.handle('dl:list', () => downloads);
 ipcMain.handle('dl:clipboard', () => clipboard.readText());
 ipcMain.handle('dl:dir', () => downloadDir());
