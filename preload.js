@@ -28,6 +28,9 @@ contextBridge.exposeInMainWorld('isle', {
   getShelf: () => ipcRenderer.invoke('shelf:get'),
   onShelf: on('shelf'),
   shelfAdd: (paths) => ipcRenderer.send('shelf:add', paths),
+  // dropped pictures / videos: save a copy without the AI info (asks where); show one in Explorer
+  cleanFiles: (paths) => ipcRenderer.invoke('clean:files', paths),
+  cleanReveal: (p) => ipcRenderer.send('clean:reveal', p),
   shelfRemove: (id) => ipcRenderer.send('shelf:remove', id),
   shelfClear: () => ipcRenderer.send('shelf:clear'),
   shelfOpen: (id) => ipcRenderer.send('shelf:open', id),

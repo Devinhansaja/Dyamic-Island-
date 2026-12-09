@@ -363,7 +363,13 @@
               <button class="ghost text" id="qrDone">Done</button>
             </div>
           </div>
-          <div class="shelf-drop">Drop to add to the shelf</div>
+          <!-- cleaned pictures / videos: what was done, with a button to show the file -->
+          <div class="clean-result" id="cleanResult"><svg><use href="#i-check"/></svg><span id="cleanText"></span><button class="ghost text" id="cleanShow">Show</button></div>
+          <!-- while files are dragged over the notch: drop on one side or the other -->
+          <div class="shelf-drop">
+            <div class="drop-zone" data-act="shelf"><svg><use href="#i-tray"/></svg><b>Add to shelf</b><span>Drag them out into any app later</span></div>
+            <div class="drop-zone" data-act="clean"><svg><use href="#i-image"/></svg><b>Remove AI info</b><span>Pictures &amp; videos · asks where to save</span></div>
+          </div>
         </div>
 
         <!-- Video downloads -->

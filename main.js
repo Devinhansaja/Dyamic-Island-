@@ -46,6 +46,7 @@ const DEFAULTS = {
   hideWindowsNotifs: true,    // turn on Windows "Do not disturb" while Isle runs (restored on quit)
   downloadDir: '',            // '' = Downloads\Isle (also the last folder picked)
   dlAsk: true,                // ask where to save each time a download starts
+  cleanDir: '',               // last folder cleaned files were saved to ('' = next to the file)
   suggestDownloads: true,     // a copied video link opens Downloads with it ready
   dlCookies: '',              // '' | 'firefox' | 'edge' | 'chrome' | 'brave': use that browser's sign-in
   chargingAlert: true,
@@ -1691,6 +1692,45 @@ ipcMain.handle('dl:start', async (_e, opts) => {
   setSetting('downloadDir', r.filePaths[0]);
   return startDownload(opts, r.filePaths[0]);
 });
+// Pictures / videos dropped on "Remove AI info": a cleaned copy (see clean.js) is saved where
+// the user picks. One file: a Save dialog (folder + name); several: a folder.
+const cleaned = new Set();   // files saved by it (the only ones it may show in Explorer)
+ipcMain.handle('clean:files', async (_e, paths) => {
+  const { kindOf, cleanFile } = require('./clean');
+  const files = (Array.isArray(paths) ? paths : []).slice(0, 50).filter((p) => {
+    try { return typeof p === 'string' && path.isAbsolute(p) && fs.statSync(p).isFile(); } catch { return false; }
+  });
+  const ok = files.filter((f) => kindOf(f));
+  const skipped = files.filter((f) => !kindOf(f)).map((f) => path.basename(f));
+  if (!ok.length) return { ok: false, error: 'Only pictures (JPG, PNG, WebP) and videos (MP4, MOV, WebM, MKV)' };
+  const { dialog } = require('electron');
+  const owner = win && !win.isDestroyed() ? win : null;
+  const ask = (fn, o) => (owner ? dialog[fn](owner, o) : dialog[fn](o));
+  const startDir = settings.cleanDir && fs.existsSync(settings.cleanDir) ? settings.cleanDir : path.dirname(ok[0]);
+  const cleanName = (f) => { const e = path.extname(f); return `${path.basename(f, e)} (clean)${e}`; };
+  const free = (p) => { const e = path.extname(p); const b = p.slice(0, -e.length || undefined); let q = p; for (let i = 2; fs.existsSync(q); i++) q = `${b} ${i}${e}`; return q; };
+  let jobs;
+  if (ok.length === 1) {
+    const ext = path.extname(ok[0]).slice(1).toLowerCase();
+    const r = await ask('showSaveDialog', { title: 'Save the cleaned file', buttonLabel: 'Save', defaultPath: free(path.join(startDir, cleanName(ok[0]))), filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
+    if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+    jobs = [[ok[0], r.filePath]];
+    setSetting('cleanDir', path.dirname(r.filePath));
+  } else {
+    const r = await ask('showOpenDialog', { title: `Save the ${ok.length} cleaned files to…`, buttonLabel: 'Save here', properties: ['openDirectory', 'createDirectory'], defaultPath: startDir });
+    if (r.canceled || !r.filePaths[0]) return { ok: false, canceled: true };
+    jobs = ok.map((f) => [f, free(path.join(r.filePaths[0], cleanName(f)))]);
+    setSetting('cleanDir', r.filePaths[0]);
+  }
+  const done = [];
+  const failed = [];
+  for (const [src, out] of jobs) {
+    try { done.push({ name: path.basename(out), path: out, removed: await cleanFile(src, out) }); cleaned.add(out); }
+    catch (e) { failed.push({ name: path.basename(src), error: e.message }); }
+  }
+  return { ok: true, done, failed, skipped };
+});
+ipcMain.on('clean:reveal', (_e, p) => { if (cleaned.has(p) && fs.existsSync(p)) require('electron').shell.showItemInFolder(p); });
 ipcMain.handle('dl:list', () => downloads);
 ipcMain.handle('dl:clipboard', () => clipboard.readText());
 ipcMain.handle('dl:dir', () => downloadDir());

@@ -1383,16 +1383,61 @@ document.addEventListener('dragenter', (e) => {
   if (ui.state !== 'expanded') setState('expanded');
   notch.classList.add('dropping');
 });
-document.addEventListener('dragover', (e) => { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = hasFiles(e) ? 'copy' : 'none'; });
-document.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; notch.classList.remove('dropping'); } });
+// Two drop zones: the shelf, or "Remove AI info" (pictures / videos). The one under the
+// pointer lights up; a drop anywhere else goes on the shelf as before.
+const dropZone = (e) => { const z = e.target && e.target.closest && e.target.closest('.drop-zone'); return z ? z.dataset.act : 'shelf'; };
+const markZone = (act) => document.querySelectorAll('.drop-zone').forEach((z) => z.classList.toggle('over', z.dataset.act === act));
+document.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = hasFiles(e) ? 'copy' : 'none';
+  if (hasFiles(e)) markZone(dropZone(e));
+});
+document.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; notch.classList.remove('dropping'); markZone(null); } });
 document.addEventListener('drop', (e) => {
   e.preventDefault();
   dragDepth = 0;
   notch.classList.remove('dropping');
+  markZone(null);
   if (!hasFiles(e)) return;
   const paths = [...e.dataTransfer.files].map((f) => api.pathForFile(f)).filter(Boolean);
-  if (paths.length) api.shelfAdd(paths);
+  if (!paths.length) return;
+  if (dropZone(e) === 'clean') cleanDrop(paths);
+  else api.shelfAdd(paths);
 });
+
+let cleanShown = null;   // path of the file the Show button opens
+function cleanMsg(text, err, file) {
+  cleanShown = file || null;
+  $('cleanText').textContent = text;
+  $('cleanResult').title = text;
+  $('cleanResult').classList.toggle('err', !!err);
+  $('cleanResult').classList.add('on');
+  clearTimeout(T.clean);
+  T.clean = setTimeout(() => $('cleanResult').classList.remove('on'), 10000);
+}
+async function cleanDrop(paths) {
+  let r;
+  try { r = await api.cleanFiles(paths); } catch { r = { ok: false, error: 'Couldn\'t clean that' }; }
+  if (!r || r.canceled) return;   // closed the save dialog
+  let text; let err = false; let file = null;
+  if (r.ok === false) { text = r.error; err = true; }
+  else {
+    const n = r.done.length;
+    if (n) {
+      file = r.done[0].path;
+      const what = [...new Set(r.done.flatMap((d) => d.removed))];
+      text = n === 1
+        ? (what.length ? `Saved ${r.done[0].name} without ${what.join(', ')}` : `Saved ${r.done[0].name}: it had no AI info`)
+        : `Saved ${n} cleaned files`;
+    } else { text = 'Nothing was saved'; err = true; }
+    if (r.failed.length) { text += ` · couldn't clean ${r.failed.map((f) => f.name).join(', ')} (${r.failed[0].error})`; err = !n; }
+    if (r.skipped.length) text += ` · skipped ${r.skipped.length} (not a picture or video)`;
+  }
+  cleanMsg(text, err, file);
+  // The notch may have closed while the dialog was open: say it in a pop-up too.
+  showToast({ icon: icon(err ? 'i-x' : 'i-check'), iconColor: err ? 'var(--orange)' : 'var(--green)', title: err ? 'Not cleaned' : 'AI info removed', sub: text, ms: 4500 });
+}
+$('cleanShow').addEventListener('click', (e) => { e.stopPropagation(); if (cleanShown) api.cleanReveal(cleanShown); });
 
 /* ================================================================ lyrics */
 
