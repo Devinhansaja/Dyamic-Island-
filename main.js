@@ -1145,8 +1145,30 @@ function ytdlp(args) {
   });
 }
 
-// Title, thumbnail and available qualities for a link.
+// Only real web links go to yt-dlp.
 const webLink = (u) => /^https?:\/\/[^\s]+$/i.test(String(u || ''));
+// yt-dlp's error line, in words the notch can show.
+const BROWSER_NAMES = { firefox: 'Firefox', edge: 'Edge', chrome: 'Chrome', brave: 'Brave' };
+function dlErrorText(line) {
+  const browser = BROWSER_NAMES[settings.dlCookies] || settings.dlCookies;
+  // YouTube's "Sign in to confirm you're not a bot": it blocks the whole connection for a
+  // while (every video, not just this one), so say that instead of "this post needs sign-in".
+  if (/confirm you.?re not a bot/i.test(line)) {
+    return settings.dlCookies
+      ? `YouTube's "not a bot" check still blocks this, even with your ${browser} sign-in. Make sure you're signed in to YouTube in ${browser}, or try later or on another network.`
+      : 'YouTube is blocking downloads on this network for now (its "not a bot" check), not just this video. Sign in to YouTube in Firefox and pick Firefox in Settings → Clipboard & Downloads, or try later or on another network.';
+  }
+  if (/unsupported url/i.test(line)) return 'This site or link type is not supported';
+  if (/could not copy .*cookie|cookie database|failed to decrypt/i.test(line)) {
+    return 'Could not read your browser sign-in. Close that browser and try again, or choose Firefox.';
+  }
+  if (/log ?in|sign ?in|cookies|private|rate-limit|authentication/i.test(line) && !settings.dlCookies) {
+    return 'This post needs you to be signed in. Pick your browser in Settings → Clipboard & Downloads, then try again.';
+  }
+  return line.slice(0, 220);
+}
+
+// Title, thumbnail and available qualities for a link.
 function videoInfo(url) {
   return new Promise((resolve) => {
     if (!webLink(url)) return resolve({ ok: false, error: 'That isn\'t a web link (it should start with http:// or https://)' });
@@ -1194,14 +1216,8 @@ function videoInfo(url) {
           heights,
         });
       } catch {
-        let line = (err.split(/\r?\n/).find((l) => l.startsWith('ERROR')) || 'Could not read this link').replace(/^ERROR:\s*/, '');
-        if (/unsupported url/i.test(line)) line = 'This site or link type is not supported';
-        else if (/log ?in|sign ?in|cookies|private|rate-limit|authentication/i.test(line) && !settings.dlCookies) {
-          line = 'This post needs you to be signed in. Pick your browser in Settings → Clipboard & Downloads, then try again.';
-        } else if (/could not copy .*cookie|cookie database|failed to decrypt/i.test(line)) {
-          line = 'Could not read your browser sign-in. Close that browser and try again, or choose Firefox.';
-        }
-        resolve({ ok: false, error: line.slice(0, 220) });
+        const line = (err.split(/\r?\n/).find((l) => l.startsWith('ERROR')) || 'Could not read this link').replace(/^ERROR:\s*/, '');
+        resolve({ ok: false, error: dlErrorText(line) });
       }
     });
   });
@@ -1298,7 +1314,7 @@ function startDownload({ url, kind, height, title, thumb }, dir = downloadDir())
       if (win && !win.isDestroyed()) win.webContents.send('download-done', { id, title: item.title, thumb: item.thumb, kind: item.kind });
     } else {
       item.status = 'error';
-      item.error = errText || 'Download failed';
+      item.error = errText ? dlErrorText(errText) : 'Download failed';
     }
     pushDownloads(true);
   });
