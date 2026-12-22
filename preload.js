@@ -24,6 +24,11 @@ contextBridge.exposeInMainWorld('isle', {
   action: (a) => ipcRenderer.send('action', a),
   onEyes: on('eyes'),
   onLyrics: on('lyrics'),
+  // app groups
+  groups: () => ipcRenderer.invoke('groups:list'),
+  groupBrowsers: () => ipcRenderer.invoke('groups:browsers'),
+  onGroups: on('groups'),
+  groupDo: (...a) => ipcRenderer.send('groups:do', ...a),
   // file shelf
   getShelf: () => ipcRenderer.invoke('shelf:get'),
   onShelf: on('shelf'),

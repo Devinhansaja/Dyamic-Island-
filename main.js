@@ -48,6 +48,9 @@ const DEFAULTS = {
   dlAsk: true,                // ask where to save each time a download starts
   cleanDir: '',               // last folder cleaned files were saved to ('' = next to the file)
   suggestDownloads: true,     // a copied video link opens Downloads with it ready
+  groupSize: 'm',             // app groups: tile size 's' | 'm' | 'l'
+  groupGlass: 45,             // their Liquid Glass: 0 = frosted, 100 = clear
+  groupNames: true,           // names under the tiles
   dlCookies: '',              // '' | 'firefox' | 'edge' | 'chrome' | 'brave': use that browser's sign-in
   chargingAlert: true,
   btAlert: true,              // pop-up when a Bluetooth device connects / disconnects
@@ -92,6 +95,8 @@ if (!app.requestSingleInstanceLock()) {
   process.exit(0);
 }
 app.setName(APP_NAME);
+
+const groups = require('./groups-main');   // app groups on the desktop / taskbar
 
 let win = null;
 let settingsWin = null;
@@ -200,6 +205,7 @@ function setSetting(key, value) {
   if (key === 'theme') applyTheme();
   if (['hideWindowsVolume', 'volumeHud', 'brightnessHud', 'notifEnabled', 'hideWindowsNotifs'].includes(key)) syncHelper();
   if (key === 'weatherCity' || key === 'weatherUnit' || key === 'weatherAuto') fetchWeather();
+  groups.settingsChanged(key);
   broadcast('settings', settings);
 }
 
@@ -768,6 +774,7 @@ function startHelper() {
     helper = null;
     if (!quitting) setTimeout(startHelper, 3000);
   });
+  groups.helperStarted();
   if (perfOn) setTimeout(() => helperCmd(`perf 1 ${nvidiaOk ? 0 : 1}`), 4000);
   syncHelper();
 }
@@ -828,6 +835,7 @@ ipcMain.on('fps:allow', (_e, on) => {
 });
 
 function onHelperMessage(msg) {
+  if (groups.onHelper(msg)) return;
   if (msg.t === 'fpsstate') {
     fpsAccess = { ...fpsAccess, now: !!msg.now, account: !!msg.account, sid: String(msg.sid || '') };
     sendFpsAccess();
@@ -1556,6 +1564,7 @@ function buildMenu() {
     { label: `${APP_NAME}`, enabled: false },
     { type: 'separator' },
     { label: 'Theme', submenu: [themeItem('Black', 'black'), themeItem('White', 'white'), themeItem('Liquid Glass', 'glass')] },
+    { label: 'New app group', click: () => groups.create() },
     { label: 'Settings…', click: () => openSettings() },
     { label: 'Reload island', click: () => win && win.reload() },
     { type: 'separator' },
@@ -1822,7 +1831,8 @@ ipcMain.on('clips:clear', () => {
 
 /* ------------------------------------------------------------------ lifecycle */
 
-app.on('second-instance', () => openSettings());
+const groupArg = (argv) => (argv.find((a) => /^--group=[0-9a-f]+$/.test(a)) || '').slice(8);   // a group pinned to the taskbar
+app.on('second-instance', (_e, argv) => { const g = groupArg(argv); if (g) groups.openFromTaskbar(g); else openSettings(); });
 
 app.whenReady().then(() => {
   loadSettings();
@@ -1851,6 +1861,12 @@ app.whenReady().then(() => {
   createIsland();
   updateTray();
   startHelper();
+  groups.init({
+    helperCmd, broadcast, runScript, openSettings,
+    settings: () => settings,
+    exeCmd: app.isPackaged ? `"${process.execPath}"` : `"${process.execPath}" "${__dirname}"`,
+  });
+  if (groupArg(process.argv)) groups.openFromTaskbar(groupArg(process.argv));
   // Right after Windows starts, the screen keeps settling (resolution, scaling, Explorer starting)
   // and the notch can go invisible meanwhile: refresh it a few times.
   if (startedAtLogin) {
@@ -1878,6 +1894,7 @@ app.whenReady().then(() => {
 let quitReady = false;
 app.on('before-quit', (e) => {
   quitting = true;
+  groups.stop();
   if (smi) smi.kill();
   for (const id of [...dlProcs.keys()]) cancelDownload(id);
   // Quitting while the helper is restarting: start it, so it can still put Windows back.

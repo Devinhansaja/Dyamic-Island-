@@ -123,6 +123,235 @@ namespace IsleNative {
     }
   }
 
+  // Taskbar buttons for app groups (Isle's desktop folders). Each one is a tiny window of its own
+  // that is never seen: always minimized, with the group's name and icon and
+  // its own app ID (so Windows doesn't stack them). A click on the button asks Windows to restore
+  // the window; that request is reported instead, and Isle opens the group.
+  public static class GroupTasks {
+    delegate IntPtr WndProc(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct WNDCLASS { public uint style; public WndProc proc; public int a, b; public IntPtr inst, icon, cursor, bg; public string menu, name; }
+    [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr h; public uint m; public IntPtr w, l; public uint t; public int x, y; }
+    [StructLayout(LayoutKind.Sequential, Pack = 4)] struct PKEY { public Guid f; public uint pid; }
+    [StructLayout(LayoutKind.Explicit, Size = 24)] struct PV { [FieldOffset(0)] public ushort vt; [FieldOffset(8)] public IntPtr p; }
+    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IStore { [PreserveSig] int GetCount(out uint c); [PreserveSig] int GetAt(uint i, out PKEY k); [PreserveSig] int GetValue(ref PKEY k, out PV v); [PreserveSig] int SetValue(ref PKEY k, ref PV v); [PreserveSig] int Commit(); }
+    [ComImport, Guid("56FDF342-FD6D-11d0-958A-006097C9A090"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface ITaskbarList { [PreserveSig] int HrInit(); [PreserveSig] int AddTab(IntPtr h); [PreserveSig] int DeleteTab(IntPtr h); [PreserveSig] int ActivateTab(IntPtr h); [PreserveSig] int SetActiveAlt(IntPtr h); }
+    [ComImport, Guid("56FDF344-FD6D-11d0-958A-006097C9A090")] class TaskbarList { }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern ushort RegisterClass(ref WNDCLASS c);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWindowEx(uint ex, string cls, string title, uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr p);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr DefWindowProc(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SetWindowText(IntPtr h, string s);
+    [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] static extern int GetMessage(out MSG m, IntPtr h, uint a, uint b);
+    [DllImport("user32.dll")] static extern IntPtr DispatchMessage(ref MSG m);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessage(string s);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr LoadImage(IntPtr inst, string name, uint type, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+    [DllImport("shell32.dll")] static extern int SHGetPropertyStoreForWindow(IntPtr h, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out IStore store);
+
+    class Task { public string Id; public IntPtr H, Big, Small; }
+    static readonly object gate = new object();
+    static readonly System.Collections.Generic.Dictionary<string, Task> tasks = new System.Collections.Generic.Dictionary<string, Task>();
+    static readonly System.Collections.Generic.Queue<Action> work = new System.Collections.Generic.Queue<Action>();
+    static WndProc proc; static IntPtr host; static uint taskbarCreated; static ITaskbarList bar;
+    static readonly System.Threading.ManualResetEvent ready = new System.Threading.ManualResetEvent(false);
+    public static int AppPid;
+
+    static void Start() {
+      if (proc != null) { ready.WaitOne(3000); return; }
+      proc = Handle;
+      var t = new System.Threading.Thread(() => {
+        try {
+          var c = new WNDCLASS { proc = proc, name = "IsleGroupTask" };
+          RegisterClass(ref c);
+          taskbarCreated = RegisterWindowMessage("TaskbarCreated");
+          host = CreateWindowEx(0x80, "IsleGroupTask", "", 0x80000000, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+          bar = (ITaskbarList)new TaskbarList(); bar.HrInit();
+        } catch { }
+        ready.Set();
+        MSG m; while (GetMessage(out m, IntPtr.Zero, 0, 0) > 0) { try { DispatchMessage(ref m); } catch { } }
+      });
+      t.IsBackground = true; t.SetApartmentState(System.Threading.ApartmentState.STA); t.Start();
+      ready.WaitOne(3000);
+    }
+    static void Run(Action a) { Start(); lock (gate) work.Enqueue(a); PostMessage(host, 0x8001, IntPtr.Zero, IntPtr.Zero); }
+
+    static IntPtr Handle(IntPtr h, uint m, IntPtr w, IntPtr l) {
+      if (m == 0x8001) {
+        while (true) { Action a; lock (gate) { if (work.Count == 0) break; a = work.Dequeue(); } try { a(); } catch { } }
+        return IntPtr.Zero;
+      }
+      if (m == 0x113 && h == host) { if ((long)w != 9) KillTimer(host, w); Settle(); return IntPtr.Zero; }
+      if (m == taskbarCreated && h == host) { foreach (var t in tasks.Values) bar.AddTab(t.H); Out.Line("{\"t\":\"groupshell\"}"); }   // Explorer restarted
+      if (h != host) {
+        uint cmd = (uint)w.ToInt64() & 0xFFF0;
+        if (m == 0x112 && (cmd == 0xF120 || cmd == 0xF030 || cmd == 0xF020)) { Click(h); return IntPtr.Zero; }   // restore / maximize / minimize: the click
+        if (m == 0x112 && cmd == 0xF060 || m == 0x10) { Report(h, "close"); return IntPtr.Zero; }        // "Close window"
+        if (m == 0x112) return IntPtr.Zero;
+        // Windows makes this window the active one after the click: let Isle take that over.
+        if (m == 0x6 && ((uint)w.ToInt64() & 0xFFFF) != 0) { try { AllowSetForegroundWindow(AppPid); } catch { } Report(h, "active"); return IntPtr.Zero; }
+      }
+      return DefWindowProc(h, m, w, l);
+    }
+    static void Click(IntPtr h) { try { AllowSetForegroundWindow(AppPid); } catch { } Report(h, "open"); }
+    static void Report(IntPtr h, string what) { foreach (var t in tasks.Values) if (t.H == h) Out.Line("{\"t\":\"grouptask\",\"id\":\"" + t.Id + "\",\"do\":\"" + what + "\"}"); }
+
+    // Add a group's button, or change its name / icon.
+    public static void Set(string id, string name, string icon, string relaunch) {
+      Run(() => {
+        Task t;
+        bool fresh = !tasks.TryGetValue(id, out t);
+        if (fresh) {
+          t = new Task { Id = id };
+          t.H = CreateWindowEx(0x40000, "IsleGroupTask", name, 0x00CF0000 | 0x20000000, -32000, -32000, 200, 100, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);   // APPWINDOW, minimized
+          if (t.H == IntPtr.Zero) return;
+          tasks[id] = t;
+        }
+        SetWindowText(t.H, name);
+        IntPtr big = LoadImage(IntPtr.Zero, icon, 1, 48, 48, 0x10), small = LoadImage(IntPtr.Zero, icon, 1, 24, 24, 0x10);
+        if (big != IntPtr.Zero) { SendMessage(t.H, 0x80, (IntPtr)1, big); if (t.Big != IntPtr.Zero) DestroyIcon(t.Big); t.Big = big; }
+        if (small != IntPtr.Zero) { SendMessage(t.H, 0x80, IntPtr.Zero, small); if (t.Small != IntPtr.Zero) DestroyIcon(t.Small); t.Small = small; }
+        var iid = new Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"); IStore st;
+        if (SHGetPropertyStoreForWindow(t.H, ref iid, out st) == 0 && st != null) {
+          // What "Pin to taskbar" on the button starts, and how it looks then.
+          Put(st, 5, "Isle.Group." + id);
+          if (!string.IsNullOrEmpty(relaunch)) { Put(st, 2, relaunch); Put(st, 4, name); Put(st, 3, icon + ",0"); }
+          st.Commit(); Marshal.ReleaseComObject(st);
+        }
+        if (fresh) { ShowWindow(t.H, 7); bar.AddTab(t.H); }   // SW_SHOWMINNOACTIVE
+      });
+    }
+    static void Put(IStore st, uint pid, string s) {
+      var k = new PKEY { f = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), pid = pid };
+      var v = new PV { vt = 31, p = Marshal.StringToCoTaskMemUni(s) };
+      st.SetValue(ref k, ref v); Marshal.FreeCoTaskMem(v.p);
+    }
+    public static void Remove(string id) {
+      if (proc == null) return;
+      Run(() => { Task t; if (!tasks.TryGetValue(id, out t)) return; tasks.Remove(id); bar.DeleteTab(t.H); DestroyWindow(t.H); if (t.Big != IntPtr.Zero) DestroyIcon(t.Big); if (t.Small != IntPtr.Zero) DestroyIcon(t.Small); });
+    }
+    public static void Keep(string[] ids) {   // remove every button that isn't listed
+      if (proc == null) return;
+      Run(() => { foreach (var id in new System.Collections.Generic.List<string>(tasks.Keys)) if (Array.IndexOf(ids, id) < 0) Remove(id); });
+    }
+
+    // Isle's groups windows (one per screen) stay right above Windows' desktop: behind every app, and
+    // still there after Win+D, which puts the desktop itself in front of the apps.
+    // They must not BELONG to the desktop window (as its owned windows): Windows then brings them
+    // all over the apps whenever the desktop becomes the active window, even for a moment.
+    // Instead their place is looked at each time another window becomes the active one.
+    delegate void WinEventProc(IntPtr hook, uint ev, IntPtr h, int obj, int child, uint thread, uint time);
+    [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, WinEventProc fn, uint pid, uint tid, uint flags);
+    [DllImport("user32.dll")] static extern IntPtr SetTimer(IntPtr h, IntPtr id, uint ms, IntPtr fn);
+    [DllImport("user32.dll")] static extern bool KillTimer(IntPtr h, IntPtr id);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint f);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string c, string t);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string c, string t);
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [StructLayout(LayoutKind.Sequential)] struct FLASHWINFO { public uint cb; public IntPtr h; public uint flags, count, timeout; }
+    [DllImport("user32.dll")] static extern bool FlashWindowEx(ref FLASHWINFO f);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+    static readonly System.Collections.Generic.Dictionary<IntPtr, bool> desk = new System.Collections.Generic.Dictionary<IntPtr, bool>();   // window -> in front now (a group is open)
+    static WinEventProc onFront;
+
+    public static void ToDesktop(long hwnd) {
+      Start();
+      ToBack(hwnd);
+      Run(() => {
+        if (onFront != null) return;
+        onFront = (k, ev, h, obj, child, thread, time) => { try { Settle(); SetTimer(host, (IntPtr)1, 120, IntPtr.Zero); SetTimer(host, (IntPtr)2, 600, IntPtr.Zero); SetTimer(host, (IntPtr)3, 1500, IntPtr.Zero); } catch { } };
+        SetWinEventHook(3, 3, IntPtr.Zero, onFront, 0, 0, 0);   // EVENT_SYSTEM_FOREGROUND
+        SetTimer(host, (IntPtr)9, 2000, IntPtr.Zero);           // and a look now and then (a few calls)
+      });
+    }
+    public static void ToFront(long hwnd) { lock (desk) desk[(IntPtr)hwnd] = true; }   // about to be raised: leave it alone
+    public static void ToBack(long hwnd) {
+      lock (desk) { desk[(IntPtr)hwnd] = false; Settle(); }
+      Calm();
+    }
+    // The window with the desktop's icons (a WorkerW with some wallpapers).
+    static IntPtr DeskWindow() {
+      IntPtr pm = FindWindow("Progman", null);
+      if (pm != IntPtr.Zero && FindWindowEx(pm, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero) return pm;
+      IntPtr w = IntPtr.Zero;
+      while ((w = FindWindowEx(IntPtr.Zero, w, "WorkerW", null)) != IntPtr.Zero) if (FindWindowEx(w, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero) return w;
+      return pm;
+    }
+    static void Settle() {
+      lock (desk) {
+        foreach (var h in new System.Collections.Generic.List<IntPtr>(desk.Keys)) if (!IsWindow(h)) desk.Remove(h);
+        if (desk.Count == 0) return;
+        IntPtr d = DeskWindow(); if (d == IntPtr.Zero) return;
+        // Going up from the desktop, every one of them has to come before any app.
+        int left = 0; foreach (var up in desk.Values) if (!up) left++;
+        IntPtr at = d;
+        for (int n = 0; n < 4000 && left > 0; n++) {
+          at = GetWindow(at, 3); if (at == IntPtr.Zero) break;
+          bool up; if (desk.TryGetValue(at, out up)) { if (!up) left--; continue; }
+          if (IsWindowVisible(at) && !IsIconic(at)) break;
+        }
+        if (left == 0) return;
+        foreach (var p in new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<IntPtr, bool>>(desk)) {
+          if (p.Value) continue;
+          // Behind the window that is right above the desktop, but never behind an always-on-top one
+          // (that would make this one always on top too): those are passed over.
+          IntPtr above = d;
+          do above = GetWindow(above, 3); while (above != IntPtr.Zero && (above == p.Key || (GetWindowLong(above, -20) & 8) != 0));
+          SetWindowPos(p.Key, above == IntPtr.Zero ? (IntPtr)(-2) : above, 0, 0, 0, 0, 0x1 | 0x2 | 0x10);
+        }
+      }
+    }
+    static void Calm() {   // no "wants your attention" on the buttons
+      foreach (var t in new System.Collections.Generic.List<Task>(tasks.Values)) { var f = new FLASHWINFO { h = t.H }; f.cb = (uint)Marshal.SizeOf(f); FlashWindowEx(ref f); }
+    }
+
+    // The wallpaper of every screen, and how Windows fits it.
+    [StructLayout(LayoutKind.Sequential)] struct WRECT { public int L, T, R, B; }
+    [ComImport, Guid("B92B56A9-8B55-4E14-9A89-0199BBB6F93B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IDesktopWallpaper {
+      [PreserveSig] int SetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string mon, [MarshalAs(UnmanagedType.LPWStr)] string file);
+      [PreserveSig] int GetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string mon, [MarshalAs(UnmanagedType.LPWStr)] out string file);
+      [PreserveSig] int GetMonitorDevicePathAt(uint i, [MarshalAs(UnmanagedType.LPWStr)] out string id);
+      [PreserveSig] int GetMonitorDevicePathCount(out uint n);
+      [PreserveSig] int GetMonitorRECT([MarshalAs(UnmanagedType.LPWStr)] string mon, out WRECT r);
+      [PreserveSig] int SetBackgroundColor(uint c);
+      [PreserveSig] int GetBackgroundColor(out uint c);
+      [PreserveSig] int SetPosition(int p);
+      [PreserveSig] int GetPosition(out int p);
+    }
+    [ComImport, Guid("C2CF3110-460E-4fc1-B9D0-8A1C0C9CC4BD")] class DesktopWallpaper { }
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
+    public class Wall { public string Path; public int L, T; }
+    public static Wall[] Walls(out int pos, out string color) {
+      pos = 4; color = "#000000";
+      var list = new System.Collections.Generic.List<Wall>();
+      IntPtr old = SetThreadDpiAwarenessContext((IntPtr)(-4));   // real pixels
+      try {
+        var w = (IDesktopWallpaper)new DesktopWallpaper();
+        uint n, c;
+        w.GetPosition(out pos);
+        if (w.GetBackgroundColor(out c) == 0) color = "#" + (c & 0xFF).ToString("x2") + ((c >> 8) & 0xFF).ToString("x2") + ((c >> 16) & 0xFF).ToString("x2");
+        w.GetMonitorDevicePathCount(out n);
+        for (uint i = 0; i < n; i++) {
+          string id, file; WRECT r;
+          if (w.GetMonitorDevicePathAt(i, out id) != 0 || w.GetMonitorRECT(id, out r) != 0 || r.R <= r.L) continue;   // (a screen that isn't connected)
+          w.GetWallpaper(id, out file);
+          list.Add(new Wall { Path = file ?? "", L = r.L, T = r.T });
+        }
+        Marshal.ReleaseComObject(w);
+      } catch { } finally { SetThreadDpiAwarenessContext(old); }
+      return list.ToArray();
+    }
+  }
+
   // Charger plugged in? Battery %? Straight from Windows (more reliable than the browser's battery API).
   public static class Power {
     [StructLayout(LayoutKind.Sequential)]
@@ -1429,7 +1658,7 @@ namespace IsleNative {
     }
 
     class Win { public IntPtr H; public string Key, Exe, Aumid, Title; public bool Min; }
-    static readonly string[] SkipClass = { "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow" };
+    static readonly string[] SkipClass = { "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow", "IsleGroupTask" };
     static readonly string[] SkipExe = { "isle", "textinputhost", "shellexperiencehost", "searchhost", "startmenuexperiencehost", "lockapp", "applicationframehost_hidden" };
 
     // Windows the taskbar would show, front to back.
@@ -1545,6 +1774,36 @@ namespace IsleNative {
       if (mine.Count > 1) { Front(mine[mine.Count - 1].H); return "next"; }
       ShowWindow(fg, 6);   // SW_MINIMIZE
       return "min";
+    }
+
+    // Brings an app's front-most window forward; false when it has none.
+    public static bool ToFront(string key) {
+      key = (key ?? "").ToLowerInvariant();
+      var w = TaskWindows().Find(x => x.Key == key);
+      if (w == null) return false;
+      Front(w.H);
+      return true;
+    }
+
+    // The keyboard back to the app in front, if it is with Isle (or one of its taskbar buttons) now.
+    public static void FrontApp(int islePid) {
+      IntPtr fg = GetForegroundWindow();
+      if (fg != IntPtr.Zero) {
+        uint pid; GetWindowThreadProcessId(fg, out pid);
+        var c = new System.Text.StringBuilder(64); GetClassName(fg, c, 64);
+        if (pid != (uint)islePid && c.ToString() != "IsleGroupTask") return;
+      }
+      var w = TaskWindows().Find(x => !x.Min);
+      if (w != null) { if (FrontWindow((long)w.H) == "no") Front(w.H); } else SetForegroundWindow(FindWindow("Progman", null));
+    }
+    // The keyboard to one window. Not with Front(): its SwitchToThisWindow can make
+    // the desktop active on the way, and that brings every tile on the desktop up over the apps.
+    public static string FrontWindow(long hwnd) {
+      IntPtr h = (IntPtr)hwnd; string how = "had";
+      if (GetForegroundWindow() != h) { SetForegroundWindow(h); how = "plain"; }
+      if (GetForegroundWindow() != h) { UnlockForeground(); SetForegroundWindow(h); how = "unlock"; }
+      if (GetForegroundWindow() != h) how = "no";
+      return how;
     }
 
     public static int Quit(string key) {
@@ -2344,6 +2603,31 @@ function Invoke-Cmd([string]$line) {
             }
         }
         'dockpins' { Send-DockPins }
+        # ---- App groups (groups-main.js)
+        # deskwin <window handle>: put that window at desktop level
+        'deskwin' { [IsleNative.GroupTasks]::AppPid = $ParentPid; [IsleNative.GroupTasks]::ToDesktop([long]$a.Trim()); Send-Msg ([ordered]@{ t = 'deskwin'; id = $a.Trim() }) }
+        # desklow <window handle>: that window behind the apps again
+        'desklow' { [IsleNative.GroupTasks]::ToBack([long]$a.Trim()); Send-Msg ([ordered]@{ t = 'desklow'; id = $a.Trim() }) }
+        # groupgive <window handle>: the keyboard back to the app in front
+        'groupgive' { [IsleNative.Dock]::FrontApp($ParentPid); Send-Msg ([ordered]@{ t = 'groupgive'; id = $a.Trim() }) }
+        # deskup <window handle>: about to come to the front
+        'deskup' { [IsleNative.GroupTasks]::ToFront([long]$a.Trim()); Send-Msg ([ordered]@{ t = 'deskup'; id = $a.Trim() }) }
+        'groupfront' { $null = [IsleNative.Dock]::FrontWindow([long]$a.Trim()) }
+        'wallpaper' {
+            $pos = 4; $color = ''
+            $walls = [IsleNative.GroupTasks]::Walls([ref]$pos, [ref]$color)
+            Send-Msg ([ordered]@{ t = 'wallpaper'; pos = $pos; color = $color; mons = @($walls | ForEach-Object { [ordered]@{ path = $_.Path; l = $_.L; t = $_.T } }) })
+        }
+        # grouptask <base64 JSON: id, name, icon, run>: a group's taskbar button (new or changed)
+        'grouptask' {
+            $g = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($a.Trim())) | ConvertFrom-Json
+            [IsleNative.GroupTasks]::AppPid = $ParentPid
+            [IsleNative.GroupTasks]::Set($g.id, $g.name, $g.icon, $g.run)
+        }
+        # groupfocus <app ID>: the open window of that app (a browser profile) to the front
+        'groupfocus' { Send-Msg ([ordered]@{ t = 'groupfocus'; ok = [IsleNative.Dock]::ToFront($a.Trim()) }) }
+        # groupkeep <id>,<id>...: take away every other group's button
+        'groupkeep' { [IsleNative.GroupTasks]::Keep([string[]]($a.Trim() -split ',')) }
         # taskbar hidden | autohide | normal  (1 / 0 = autohide / normal)
         'taskbar'  { Set-TaskbarMode $a.Trim() }
         # tbpeek <seconds>: show the hidden taskbar for a moment (to reach its tray icons)

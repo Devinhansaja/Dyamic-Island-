@@ -17,6 +17,7 @@
     <button class="tb" data-sec="widgets"><svg viewBox="0 0 24 24"><use href="#s-widgets"/></svg><span>Widgets</span></button>
     <button class="tb" data-sec="battery"><svg viewBox="0 0 24 24"><use href="#s-bell"/></svg><span>Alerts</span></button>
     <button class="tb" data-sec="clipboard"><svg viewBox="0 0 24 24"><use href="#s-clip"/></svg><span>Clipboard</span></button>
+    <button class="tb" data-sec="groups"><svg viewBox="0 0 24 24"><use href="#s-group"/></svg><span>Groups</span></button>
     <button class="tb" data-sec="about"><svg viewBox="0 0 24 24"><use href="#s-info"/></svg><span>About</span></button>
   </nav>
 
@@ -434,6 +435,39 @@
       </div>
     </section>
 
+    <!-- App groups -->
+    <section data-sec="groups">
+      <h2>App groups</h2>
+      <p class="note first">Folders of apps like on a phone, on your desktop or taskbar. Click a big icon to open that app, or the small ones to open the group.</p>
+      <div class="group" id="groupList"></div>
+      <div class="gnew"><button class="btn primary" id="groupNew">New group</button><span id="groupBrowsers"></span></div>
+
+      <h2>Look</h2>
+      <div class="group">
+        <div class="row">
+          <div class="label">Size</div>
+          <div class="seg" data-key="groupSize">
+            <button data-value="s">Small</button>
+            <button data-value="m">Medium</button>
+            <button data-value="l">Large</button>
+          </div>
+        </div>
+        <div class="row">
+          <div class="label">Liquid Glass<small>Frosted to clear</small></div>
+          <div class="range-wrap">
+            <span class="range-val" data-for="groupGlass"></span>
+            <input type="range" data-key="groupGlass" min="0" max="100" step="5" data-fmt="%" data-live="1">
+          </div>
+        </div>
+        <div class="row">
+          <div class="label">Names under the groups</div>
+          <input type="checkbox" class="switch" data-key="groupNames">
+        </div>
+      </div>
+      <p class="note">Drag a group to move it, also to another screen. Drop shortcuts or files on it to add them. In an open group, drag icons to rearrange them or out of it to take them out. Right-click for more.</p>
+      <p class="note">On the taskbar a group is a button like an open app, so it also appears in Alt+Tab.</p>
+    </section>
+
     <!-- About -->
     <section data-sec="about" class="about">
       <img src="assets/icon.png" alt="" width="88" height="88">
@@ -458,6 +492,7 @@
       <symbol id="s-bell" viewBox="0 0 24 24"><path d="M12 2.5a6.5 6.5 0 0 0-6.5 6.5v4.2L3.6 16.6c-.4.7.1 1.4.9 1.4h15c.8 0 1.3-.7.9-1.4l-1.9-3.4V9A6.5 6.5 0 0 0 12 2.5zM9.2 19.5a2.9 2.9 0 0 0 5.6 0z"/></symbol>
       <symbol id="s-batt" viewBox="0 0 24 24"><path d="M4 7h14a2 2 0 0 1 2 2v1h1.5v4H20v1a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zm.5 2.5v5h8l2-5z"/></symbol>
       <symbol id="s-clip" viewBox="0 0 24 24"><path d="M9 3h6a1 1 0 0 1 1 1v1h2.5A1.5 1.5 0 0 1 20 6.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19.5v-13A1.5 1.5 0 0 1 5.5 5H8V4a1 1 0 0 1 1-1zm1 2v1h4V5zM8 11h8v1.6H8zm0 4h6v1.6H8z"/></symbol>
+      <symbol id="s-group" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M7.5 2.5h9a5 5 0 0 1 5 5v9a5 5 0 0 1-5 5h-9a5 5 0 0 1-5-5v-9a5 5 0 0 1 5-5zM6 7.2v2.6C6 10.500 6.500 11 7.200 11h2.600c.7 0 1.200-.5 1.200-1.200V7.200C11 6.500 10.500 6 9.800 6H7.200C6.500 6 6 6.500 6 7.200zm7 0v2.600c0 .7.500 1.200 1.200 1.200h2.600c.7 0 1.200-.5 1.200-1.200V7.200c0-.7-.5-1.200-1.200-1.200h-2.600c-.7 0-1.200.5-1.200 1.200zm-7 7v2.600c0 .7.500 1.200 1.200 1.200h2.600c.7 0 1.200-.5 1.200-1.200v-2.600c0-.7-.5-1.200-1.200-1.200H7.200c-.7 0-1.200.5-1.200 1.200z"/></symbol>
       <symbol id="s-info" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20zm-1 8v7h2v-7zm0-4v2h2V6z"/></symbol>
     </defs>
   </svg>
