@@ -79,6 +79,9 @@ process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true';
 // after which Chromium stops repainting it and the notch looks frozen.
 // SpareRendererForSitePerProcess: don't keep an extra idle page process around (saves memory).
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion,SpareRendererForSitePerProcess');
+// Small JavaScript heaps: the notch's page takes a third of the memory, and its animations are as smooth.
+// (Not Chromium's "low-end device mode": it saves the same, but its few colours leave stripes in the shadow.)
+app.commandLine.appendSwitch('js-flags', '--optimize-for-size --max-semi-space-size=1');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 
@@ -743,6 +746,26 @@ ipcMain.on('rem:later', (_e, id) => remFinish(String(id), (r) => ({ ...r, snooze
 ipcMain.on('mb:do', (_e, what, arg) => {
   if (what === 'uri' && /^ms-settings:[\w-]*$/.test(String(arg))) require('electron').shell.openExternal(String(arg));
 });
+
+/* ------------------------------------------------------------------ memory
+   The graphics process keeps what it once needed (an opened group, the start-up) and gives it back
+   only when Windows runs low. While Isle is just sitting there it is told so, which frees 100 MB and
+   more. Only when it has grown since the last time, and never while something is on show. */
+let gpuRest = 0;
+function gpuMB() {
+  const g = app.getAppMetrics().find((p) => p.type === 'GPU');
+  return g ? (g.memory.privateBytes || g.memory.workingSetSize || 0) / 1024 : 0;
+}
+async function giveBack() {
+  if (quitting || !win || win.isDestroyed() || hovering || mode !== 'normal' || settings.theme === 'glass' || groups.busy()) return;
+  const now = gpuMB();
+  if (!now || (gpuRest && now < gpuRest + 40)) return;
+  const d = win.webContents.debugger;
+  if (d.isAttached() || win.webContents.isDevToolsOpened()) return;
+  try { d.attach('1.3'); await d.sendCommand('Memory.simulatePressureNotification', { level: 'critical' }); } catch { /* then it stays as it is */ }
+  try { d.detach(); } catch { /* the page is gone */ }
+  setTimeout(() => { gpuRest = gpuMB() || now; }, 4000);
+}
 
 /* ------------------------------------------------------------------ system helper */
 
@@ -1832,7 +1855,7 @@ ipcMain.on('clips:clear', () => {
 /* ------------------------------------------------------------------ lifecycle */
 
 const groupArg = (argv) => (argv.find((a) => /^--group=[0-9a-f]+$/.test(a)) || '').slice(8);   // a group pinned to the taskbar
-app.on('second-instance', (_e, argv) => { const g = groupArg(argv); if (g) groups.openFromTaskbar(g); else openSettings(); });
+app.on('second-instance', (_e, argv) => { const g = groupArg(argv); if (g) groups.openFromTaskbar(g, true); else openSettings(); });
 
 app.whenReady().then(() => {
   loadSettings();
@@ -1864,9 +1887,9 @@ app.whenReady().then(() => {
   groups.init({
     helperCmd, broadcast, runScript, openSettings,
     settings: () => settings,
-    exeCmd: app.isPackaged ? `"${process.execPath}"` : `"${process.execPath}" "${__dirname}"`,
+    exeCmd: app.isPackaged ? `"${process.execPath}"` : `"${process.execPath}" "${__dirname}"${app.commandLine.hasSwitch('user-data-dir') ? ` "--user-data-dir=${app.getPath('userData')}"` : ''}`,
   });
-  if (groupArg(process.argv)) groups.openFromTaskbar(groupArg(process.argv));
+  if (groupArg(process.argv)) groups.openFromTaskbar(groupArg(process.argv), true);
   // Right after Windows starts, the screen keeps settling (resolution, scaling, Explorer starting)
   // and the notch can go invisible meanwhile: refresh it a few times.
   if (startedAtLogin) {
@@ -1881,6 +1904,7 @@ app.whenReady().then(() => {
   fetchWeather();
   refreshDevices();
   findFfmpeg();
+  setTimeout(() => { giveBack(); setInterval(giveBack, 60 * 1000); }, 40 * 1000);
   // First update check a minute after start (not while Windows is still starting everything).
   setTimeout(() => { if (settings.autoUpdate && app.isPackaged) checkUpdate(); }, 60 * 1000);
   // Setups downloaded by earlier updates are done with by now.

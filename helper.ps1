@@ -309,6 +309,44 @@ namespace IsleNative {
         }
       }
     }
+    [ComImport, Guid("4CD19ADA-25A5-4A32-B3B7-347BEE5BE36B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IStartMenuPinnedList { [PreserveSig] int RemoveFromList([MarshalAs(UnmanagedType.Interface)] IPinItem item); }
+    [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IPinItem { }   // IShellItem, only passed on
+    [ComImport, Guid("A2A9545D-A0C2-42B4-9708-A0B2BADD77C8")] class StartMenuPin { }
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHCreateItemFromParsingName(string path, IntPtr bc, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out IPinItem item);
+    // Windows' own way for a program to take back its pinned shortcut (made for uninstallers).
+    public static int Unpin(string lnk) {
+      var iid = new Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"); IPinItem item;
+      int r = SHCreateItemFromParsingName(lnk, IntPtr.Zero, ref iid, out item);
+      if (r != 0) return r;
+      return ((IStartMenuPinnedList)new StartMenuPin()).RemoveFromList(item);
+    }
+    // Windows keeps what is pinned to the taskbar in one block of data, with each pin's app ID in it.
+    [DllImport("advapi32.dll")] static extern int RegNotifyChangeKeyValue(Microsoft.Win32.SafeHandles.SafeRegistryHandle key, bool sub, int filter, IntPtr ev, bool async);
+    static string pinsSent; static bool pinsOn;
+    public static void WatchPins() {
+      lock (gate) { pinsSent = null; if (pinsOn) { SendPins(); return; } pinsOn = true; }
+      var t = new System.Threading.Thread(() => {
+        try {
+          using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband")) {
+            if (k == null) { Out.Line("{\"t\":\"pins\",\"ids\":[]}"); return; }
+            while (true) { SendPins(); if (RegNotifyChangeKeyValue(k.Handle, false, 4, IntPtr.Zero, false) != 0) break; System.Threading.Thread.Sleep(400); }
+          }
+        } catch { }
+      });
+      t.IsBackground = true; t.Start();
+    }
+    static void SendPins() {
+      var ids = new System.Collections.Generic.SortedSet<string>();
+      try {
+        var b = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband", "Favorites", null) as byte[];
+        for (int odd = 0; b != null && odd < 2 && b.Length > 2; odd++)
+          foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(System.Text.Encoding.Unicode.GetString(b, odd, (b.Length - odd) & ~1), @"Isle\.Group\.([0-9a-f]+)")) ids.Add(m.Groups[1].Value);
+      } catch { }
+      string s = "{\"t\":\"pins\",\"ids\":[" + string.Join(",", new System.Collections.Generic.List<string>(ids).ConvertAll(x => "\"" + x + "\"").ToArray()) + "]}";
+      lock (gate) { if (s == pinsSent) return; pinsSent = s; }
+      Out.Line(s);
+    }
     static void Calm() {   // no "wants your attention" on the buttons
       foreach (var t in new System.Collections.Generic.List<Task>(tasks.Values)) { var f = new FLASHWINFO { h = t.H }; f.cb = (uint)Marshal.SizeOf(f); FlashWindowEx(ref f); }
     }
@@ -2627,6 +2665,10 @@ function Invoke-Cmd([string]$line) {
         # groupfocus <app ID>: the open window of that app (a browser profile) to the front
         'groupfocus' { Send-Msg ([ordered]@{ t = 'groupfocus'; ok = [IsleNative.Dock]::ToFront($a.Trim()) }) }
         # groupkeep <id>,<id>...: take away every other group's button
+        # pinwatch: which groups are pinned to the taskbar, now and each time that changes
+        'pinwatch' { [IsleNative.GroupTasks]::WatchPins() }
+        # unpin <shortcut>: take it off the taskbar
+        'unpin'  { Send-Msg ([ordered]@{ t = 'unpin'; r = ('{0:X8}' -f [IsleNative.GroupTasks]::Unpin($a.Trim())); file = $a.Trim() }) }
         'groupkeep' { [IsleNative.GroupTasks]::Keep([string[]]($a.Trim() -split ',')) }
         # taskbar hidden | autohide | normal  (1 / 0 = autohide / normal)
         'taskbar'  { Set-TaskbarMode $a.Trim() }

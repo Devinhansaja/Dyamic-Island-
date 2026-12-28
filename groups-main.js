@@ -54,7 +54,7 @@ function saveNow() {
 }
 function changed() { save(); sync(); ctx.broadcast('groups', list()); }
 const find = (id) => groups.find((g) => g.id === id);
-const list = () => groups.map((g) => ({ id: g.id, name: g.name, desktop: g.desktop, taskbar: g.taskbar, count: g.items.length }));
+const list = () => groups.map((g) => ({ id: g.id, name: g.name, desktop: g.desktop, taskbar: g.taskbar, pinned: pins.has(g.id), count: g.items.length }));
 
 /* ---------------------------------------------------------------- browser profiles
    Each profile of Chrome / Edge / Brave can be in a group like an app of its own. Their names and
@@ -118,8 +118,9 @@ function displayFor(g) {
 function sync() {
   const need = new Map();
   for (const g of groups) if (g.desktop) { const d = displayFor(g); need.set(d.id, d); }
-  if (groups.some((g) => g.taskbar)) { const d = screen.getPrimaryDisplay(); need.set(d.id, d); }   // ready for a click there
-  for (const [id, e] of wins) if (!need.has(id) && !e.extra) { wins.delete(id); if (!e.win.isDestroyed()) e.win.destroy(); }
+  // A group that is only on the taskbar needs a window when it is opened, and once to draw its button.
+  if (groups.filter((g) => g.taskbar && !hasPicture(g)).length && !need.size && !wins.size) createWin(screen.getPrimaryDisplay(), true);
+  for (const [id, e] of wins) { if (need.has(id)) e.extra = false; else if (!e.extra) { e.extra = true; restSoon(e, 0); } }
   for (const d of need.values()) if (!wins.has(d.id)) createWin(d);
   for (const e of wins.values()) sendState(e);
   syncTasks();
@@ -137,6 +138,7 @@ function createWin(d, extra) {
   });
   const e = { id: d.id, win, ready: false, up: false, icons: new Set(), openId: '', hold: false, fromBar: 0, extra: !!extra, queue: [] };
   wins.set(d.id, e);
+  if (extra) restSoon(e);
   fit(e, d);
   win.setShape([{ x: 0, y: 0, width: 1, height: 1 }]);
   win.loadFile('groups.html');
@@ -147,6 +149,20 @@ function createWin(d, extra) {
   // (Explorer restarting takes its windows with it.)
   win.on('closed', () => { if (wins.get(e.id) === e) { wins.delete(e.id); if (!quitting) syncSoon(1500); } });
   return e;
+}
+// A window without a group on its desktop goes when it hasn't been used for a while: the page and its
+// glass take about 90 MB. The next click makes a new one.
+const REST = 3 * 60 * 1000;
+function restSoon(e, ms = REST) {
+  clearTimeout(e.rest);
+  e.rest = setTimeout(() => {
+    if (e.win.isDestroyed() || groups.some((g) => g.desktop && displayFor(g).id === e.id)) return;
+    if (e.up || e.want || e.hold || e.giving || e.asked || e.queue.length) { restSoon(e); return; }
+    // (An app without an icon keeps its letter: the picture is as good as it gets.)
+    for (const g of groups) if (drawnNow.has(`${g.id} ${picSig(g)}`)) remember(g);
+    if (wins.get(e.id) === e) wins.delete(e.id);
+    e.win.destroy();
+  }, ms);
 }
 function fit(e, d) {
   const a = d.workArea;
@@ -179,6 +195,7 @@ function gave(e) {
   e.win.setAlwaysOnTop(false);
   e.win.setFocusable(false);
   ctx.helperCmd(`desklow ${e.hwnd}`);
+  if (e.extra) restSoon(e);
 }
 // The helper keeps the window at the desktop: tell it before the window comes forward.
 function askFree(e) {
@@ -315,8 +332,73 @@ async function sendWallpaper(e) {
 
 /* ---------------------------------------------------------------- taskbar buttons */
 const taskFiles = new Map();        // group id -> .ico
+// Which picture belongs to which apps is remembered, so it needn't be drawn again at every start.
+let drawn = null;                   // group id -> { sig, name }
+const drawnNow = new Set();         // drawn since Isle started (maybe with an app's icon missing)
+const drawnFile = () => path.join(dir('group-icons'), 'drawn.json');
+const picSig = (g) => crypto.createHash('sha1').update(JSON.stringify(g.items.slice(0, 4).map((i) => [keyOf(i), i.name]))).digest('hex');
+function remember(g) {
+  hasPicture(g);                    // (reads what is there)
+  const sig = picSig(g), name = path.basename(taskFiles.get(g.id) || '');
+  if (!name || (drawn[g.id] && drawn[g.id].sig === sig && drawn[g.id].name === name)) return;
+  drawn[g.id] = { sig, name };
+  try { fs.writeFileSync(drawnFile(), JSON.stringify(drawn)); } catch { /* drawn again next time */ }
+}
+function hasPicture(g) {
+  if (!drawn) { try { drawn = JSON.parse(fs.readFileSync(drawnFile(), 'utf8')) || {}; } catch { drawn = {}; } }
+  const sig = picSig(g), d = drawn[g.id];
+  if (drawnNow.has(`${g.id} ${sig}`)) return true;
+  if (!d || d.sig !== sig || !/^[\w-]+\.ico$/.test(d.name)) return false;
+  const f = path.join(dir('group-icons'), d.name);
+  if (!fs.existsSync(f)) return false;
+  if (!taskFiles.has(g.id)) taskFiles.set(g.id, f);
+  return true;
+}
+// A group whose button was pinned ("Pin to taskbar") needs no window for it: Windows then shows it
+// like any pinned app that isn't running (no mark under it, no "End task", not in Alt+Tab).
+// Which ones are pinned comes from the helper (Windows' own list, each time it changes); programs
+// can't pin by themselves. A pin is a shortcut somewhere in this folder.
+const pinDir = () => path.join(app.getPath('appData'), 'Microsoft', 'Internet Explorer', 'Quick Launch', 'User Pinned');
+let pins = new Map(), pinsKnown = false, pinT = null;     // group id -> { file, icon }
+function pinShortcut(id) {
+  const all = [];
+  const look = (d, deeper) => { try { for (const f of fs.readdirSync(d, { withFileTypes: true })) { if (f.isDirectory()) { if (deeper) look(path.join(d, f.name), false); } else if (/\.lnk$/i.test(f.name)) all.push(path.join(d, f.name)); } } catch { /* not there */ } };
+  look(path.join(pinDir(), 'ImplicitAppShortcuts'), true); look(path.join(pinDir(), 'TaskBar'), false);
+  for (const file of all) {
+    try { const l = shell.readShortcutLink(file); if ((l.args || '').includes(`--group=${id}`) && l.target.toLowerCase() === process.execPath.toLowerCase()) return { file, icon: l.icon || '' }; } catch { /* not a normal shortcut */ }
+  }
+  return { file: '', icon: '' };
+}
+function gotPins(ids) {
+  const was = [...pins.keys()].sort().join(), first = !pinsKnown;
+  pins = new Map(ids.filter(find).map((id) => [id, pinShortcut(id)]));
+  pinsKnown = true;
+  // Pinned again although it was switched off here: it is on the taskbar, so say so.
+  for (const id of pins.keys()) { const g = find(id); if (!g.taskbar) { g.taskbar = true; save(); } pinPicture(id); }
+  if (!first && was === [...pins.keys()].sort().join()) return;
+  syncTasks();
+  ctx.broadcast('groups', list());
+}
+// The pinned button keeps its own picture: give it the new one when the apps in the group change.
+function pinPicture(id) {
+  const p = pins.get(id), ico = taskFiles.get(id);
+  if (!p || !p.file || !ico || p.icon.toLowerCase() === ico.toLowerCase()) return;
+  try {
+    const l = shell.readShortcutLink(p.file);
+    if (shell.writeShortcutLink(p.file, 'update', { target: l.target, args: l.args, icon: ico, iconIndex: 0 })) {
+      p.icon = ico;
+      // The taskbar only looks at a pin's picture again when a window of it comes and goes.
+      sendTask(find(id)); clearTimeout(pinT); pinT = setTimeout(syncTasks, 2500);
+    }
+  } catch { /* keeps the old one */ }
+}
+function unpin(id) {
+  const p = pins.get(id);
+  if (p && p.file) ctx.helperCmd(`unpin ${p.file}`);
+}
 function syncTasks() {
-  const on = groups.filter((g) => g.taskbar);
+  if (!pinsKnown) { ctx.helperCmd('pinwatch'); return; }      // (its answer comes back here)
+  const on = groups.filter((g) => g.taskbar && !pins.has(g.id));
   ctx.helperCmd(`groupkeep ${on.map((g) => g.id).join(',') || '-'}`);
   for (const g of on) if (taskFiles.has(g.id)) sendTask(g);
 }
@@ -331,7 +413,7 @@ function writeIco(pngs) {
   pngs.forEach((p, i) => { const o = 6 + 16 * i; head[o] = head[o + 1] = sizes[i] % 256; head.writeUInt16LE(1, o + 4); head.writeUInt16LE(32, o + 6); head.writeUInt32LE(p.length, o + 8); head.writeUInt32LE(at, o + 12); at += p.length; });
   return Buffer.concat([head, ...pngs]);
 }
-ipcMain.on('groups:taskicon', (ev, id, pngs) => {
+ipcMain.on('groups:taskicon', (ev, id, pngs, full) => {
   const g = find(id);
   if (!entryOf(ev) || !g || !Array.isArray(pngs) || pngs.length !== 6) return;
   try {
@@ -344,16 +426,20 @@ ipcMain.on('groups:taskicon', (ev, id, pngs) => {
     const old = fs.readdirSync(d).filter((f) => f.startsWith(`${id}-`)).map((f) => ({ f, t: fs.statSync(path.join(d, f)).mtimeMs })).sort((a, b) => b.t - a.t).map((x) => x.f);
     let name = old.find((f) => f.startsWith(`${pic}-`));
     if (!name) { name = `${pic}-${crypto.randomBytes(3).toString('hex')}.ico`; fs.writeFileSync(path.join(d, name), ico); }
-    for (const f of old.filter((x) => x !== name).slice(5)) fs.rm(path.join(d, f), { force: true }, () => {});
+    const pinned = path.basename((pins.get(id) || {}).icon || '');
+    for (const f of old.filter((x) => x !== name && x !== pinned).slice(5)) fs.rm(path.join(d, f), { force: true }, () => {});
     taskFiles.set(id, path.join(d, name));
-    if (g.taskbar) sendTask(g);
+    const sig = picSig(g);
+    drawnNow.add(`${id} ${sig}`);
+    if (full) remember(g);
+    if (pins.has(id)) pinPicture(id); else if (g.taskbar && pinsKnown) sendTask(g);
   } catch { /* ignore */ }
 });
 
 // A click on a group's taskbar button (or its pinned copy): open it right above the button.
-function openFromTaskbar(id) {
+function openFromTaskbar(id, fromPin) {
   const g = find(id);
-  if (!g) return;
+  if (!g) { if (fromPin) ctx.openSettings('groups'); return; }      // (a pin of a group that was deleted)
   const p = screen.getCursorScreenPoint();
   let d = screen.getDisplayNearestPoint(p), from = null;
   const a = d.workArea, inBar = p.x < a.x || p.x >= a.x + a.width || p.y < a.y || p.y >= a.y + a.height;
@@ -361,11 +447,12 @@ function openFromTaskbar(id) {
   else { d = screen.getPrimaryDisplay(); from = { x: d.workArea.width / 2, y: d.workArea.height }; }   // (keyboard: Win+number, Alt+Tab)
   let e = wins.get(d.id);
   // The click on the button already closed it by taking the focus: that was the point.
-  if (e && e.blurId === id && Date.now() - e.blurAt < 500) { e.blurId = ''; return; }
+  if (e && e.blurId === id && Date.now() - e.blurAt < (fromPin ? 900 : 500)) { e.blurId = ''; return; }     // (a pin starts Isle.exe first)
   if (!e) e = createWin(d, true);
   openIn(e, { id, from, pick: !g.items.length });
 }
 function openIn(e, opt) {
+  if (e.extra) restSoon(e);
   if (!e.ready) { e.queue.push(opt); return; }
   e.openId = opt.id;
   if (opt.from) e.fromBar = Date.now();
@@ -530,6 +617,7 @@ function place(id, where, on) {
   const g = find(id);
   if (!g || !['desktop', 'taskbar'].includes(where)) return;
   g[where] = !!on;
+  if (where === 'taskbar' && !on) unpin(id);
   // A group is always somewhere.
   if (!g.desktop && !g.taskbar) g[where === 'desktop' ? 'taskbar' : 'desktop'] = true;
   changed();
@@ -540,6 +628,7 @@ async function askDelete(id, parent) {
   const o = { type: 'question', title: 'Isle', message: `Delete the group “${g.name}”?`, detail: 'The apps themselves stay on this PC.', buttons: ['Delete', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true };
   const r = await (parent ? dialog.showMessageBox(parent, o) : dialog.showMessageBox(o));
   if (r.response !== 0) return;
+  unpin(id);
   groups = groups.filter((x) => x.id !== id);
   taskFiles.delete(id); removed.delete(id);
   changed();
@@ -588,6 +677,7 @@ function helperStarted() {
   if (!ctx || !groups.length) return;
   for (const e of wins.values()) if (e.hwnd) ctx.helperCmd(`deskwin ${e.hwnd}`);
   if (!wall) askWallpaper();
+  pinsKnown = false;
   syncTasks();
   nextIcon();
 }
@@ -605,10 +695,11 @@ function onHelper(msg) {
     else if (msg.do === 'close') place(msg.id, 'taskbar', false);
     return true;
   }
+  if (msg.t === 'pins') { gotPins((Array.isArray(msg.ids) ? msg.ids : [msg.ids]).filter(Boolean).map(String)); return true; }
   if (msg.t === 'groupshell') { syncSoon(1500); setTimeout(helperStarted, 1600); return true; }     // Explorer restarted
   return false;
 }
 function settingsChanged(key) { if (/^group/.test(key)) for (const e of wins.values()) sendState(e); }
 function stop() { quitting = true; if (saveT) saveNow(); }
 
-module.exports = { init, onHelper, helperStarted, settingsChanged, create, openFromTaskbar, stop, any: () => groups.length > 0 };
+module.exports = { init, onHelper, helperStarted, settingsChanged, create, openFromTaskbar, stop, any: () => groups.length > 0, busy: () => [...wins.values()].some((e) => e.up || e.want || e.extra) };

@@ -753,8 +753,7 @@ function startEyeBreak(seconds = 20) {
   setState('eyes');
   eyeT.total = seconds * 1000;
   eyeT.end = Date.now() + eyeT.total;
-  const v = $('eVideo');
-  try { v.currentTime = 0; v.play().catch(() => {}); } catch {}
+  try { loadClip($('eVideo')).play().catch(() => {}); } catch {}
   const tipEvery = eyeT.total / EYE_TIPS.length;
   let shown = -1;
   const tick = () => {
@@ -774,13 +773,16 @@ function endEyeBreak() {
   if (ui.hold !== 'eyes') return;
   clearInterval(eyeT.tick);
   clearTimeout(eyeT.type);
-  $('eVideo').pause();
+  dropClip($('eVideo'));
   ui.hold = null;
   ui.state = 'eyes-done';
   api.eyesDone();
   // Back to normal: anything that waited (notifications, a call, the game strip) shows now.
   if (!nextNotif()) settle();
 }
+// The clips are only in memory while they are on show: a loaded video keeps a decoder running.
+function loadClip(v) { clearTimeout(v._drop); if (!v.src) v.src = v.dataset.src; else v.currentTime = 0; return v; }
+function dropClip(v) { v.pause(); clearTimeout(v._drop); v._drop = setTimeout(() => { v.removeAttribute('src'); v.load(); }, 1500); }   // (it is still fading out)
 api.onEyes((d) => startEyeBreak((d && d.seconds) || 20));
 
 /* ================================================================ welcome (at Windows start) */
@@ -794,15 +796,14 @@ function startWelcome() {
   for (const k of ['hud', 'toast', 'enter', 'leave', 'autoDl']) clearTimeout(T[k]);
   ui.hold = 'welcome';
   setState('welcome');
-  const v = $('wVideo');
-  try { v.currentTime = 0; v.play().catch(() => endWelcome()); } catch { endWelcome(); return; }
+  try { loadClip($('wVideo')).play().catch(() => endWelcome()); } catch { endWelcome(); return; }
   clearTimeout(W.timer);
   W.timer = setTimeout(endWelcome, 10000);   // in case the video never says it ended
 }
 function endWelcome() {
   if (ui.hold !== 'welcome') return;
   clearTimeout(W.timer);
-  $('wVideo').pause();
+  dropClip($('wVideo'));
   ui.hold = null;
   ui.state = 'welcome-done';
   if (!nextNotif()) settle();

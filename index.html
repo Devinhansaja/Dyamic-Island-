@@ -107,12 +107,12 @@
 
     <!-- Welcome: a hand-written "Welcome" when Windows starts -->
     <section class="view v-welcome">
-      <video id="wVideo" src="assets/welcome.mp4" muted playsinline preload="auto"></video>
+      <video id="wVideo" disableremoteplayback data-src="assets/welcome.mp4" muted playsinline preload="none"></video>
     </section>
 
     <!-- Eye break (20-20-20): animated eyes + typed advice; the bar empties over 20 s -->
     <section class="view v-eyes">
-      <div class="e-video"><video id="eVideo" src="assets/eyes.mp4" muted loop playsinline preload="auto"></video></div>
+      <div class="e-video"><video id="eVideo" disableremoteplayback data-src="assets/eyes.mp4" muted loop playsinline preload="none"></video></div>
       <div class="e-text">
         <div class="e-label">Eye break<span id="eLeft">20s</span></div>
         <div class="e-type"><span id="eType"></span><i class="e-caret"></i></div>

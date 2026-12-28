@@ -184,7 +184,7 @@ function taskIcons() {
       items.forEach((it, i) => c.drawImage(bakedImg.get(it.key) || bake(null, it.name), pad + (i % 2) * (s + gap), pad + (i >> 1) * (s + gap), s, s));
       return cv.toDataURL('image/png').split(',')[1];
     });
-    api.taskIcon(g.id, pngs);
+    api.taskIcon(g.id, pngs, items.every((i) => bakedImg.has(i.key)));
   }
 }
 

@@ -128,7 +128,7 @@ function renderGroups(list) {
     const name = el('input', 'gname'); name.type = 'text'; name.value = g.name; name.maxLength = 40; name.setAttribute('aria-label', 'Group name');
     name.addEventListener('keydown', (e) => { if (e.key === 'Enter') name.blur(); });
     name.addEventListener('change', () => { const v = name.value.trim(); name.blur(); if (v) api.groupDo('name', g.id, v); else name.value = g.name; });
-    const left = el('div', 'gleft'); left.append(name, el('small', '', `${g.count} ${g.count === 1 ? 'app' : 'apps'}`));
+    const left = el('div', 'gleft'); left.append(name, el('small', '', `${g.count} ${g.count === 1 ? 'app' : 'apps'}${g.pinned ? ' · pinned' : ''}`));
     const sw = (key, text) => { const l = el('label', 'gsw', text), i = el('input', 'switch'); i.type = 'checkbox'; i.checked = g[key]; i.addEventListener('change', () => api.groupDo('place', g.id, key, i.checked)); l.append(i); return l; };
     const add = el('button', 'btn', 'Add apps'), del = el('button', 'btn danger', 'Delete');
     add.addEventListener('click', () => api.groupDo('add', g.id));
